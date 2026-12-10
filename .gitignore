@@ -1,0 +1,33 @@
+# Dependencies
+node_modules/
+vendor/
+*.pyc
+__pycache__/
+
+# Build output
+dist/
+build/
+target/
+*.class
+
+# Logs
+*.log
+logs/
+
+# Env
+.env
+.env.*
+!.env.example
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+
+# OS
+Thumbs.db
+
+# Local data / seeds (keep templates)
+seeds/*.local.*

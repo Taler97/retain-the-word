@@ -1,0 +1,25 @@
+# stats-service
+
+聚合各服务数据生成报表。只读，不写业务数据。
+
+## 职责
+- 今日概览（新学 / 复习 / 正确率 / 用时 / 连续天数 / 完成度）
+- 长期学习曲线、掌握度分布、记忆保持率
+- 复习负荷预测（未来 7 天到期量）
+- 阅读数据（篇数、生词率趋势、查词次数、转化率）
+- 模型效果对比（P2）
+
+## 不做
+- 不产生任何可写数据
+- 不触发任何业务动作
+- 不冗余存储原始记录（通过内部接口实时拉，只存聚合快照）
+
+## 接口
+见 [docs/02-api-contract.md](../../docs/02-api-contract.md) 第 7 节。前缀 `/stats`。
+
+## 自有库
+`svc_stats`：`daily_snapshots`（P0）、`review_forecast`（P1）、`model_effect_comparison`（P2）。详见 [docs/03-db-schema.md](../../docs/03-db-schema.md) 第 6 节。
+
+## P0 交付
+- 今日概览（可实时查 srs/read，不必先存快照）
+- 基础长期曲线

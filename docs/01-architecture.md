@@ -1,0 +1,77 @@
+# 01 · 服务架构
+
+## 1. 服务划分核心原则
+
+1. **单一数据归属**：每个业务概念只属于一个服务，其他服务只能通过接口读，不能直接读写其库。
+2. **调度权威唯一**：FSRS 的间隔计算只在 `train-service`，`srs-service` 是学习/复习记录的唯一写入者，`train-service` 只读不写。
+3. **不跨库、不共享 DB**：6 个服务 6 个库，没有跨库外键，没有跨库 JOIN。
+4. **内容与状态分离**：`word-service` 只管词条内容，不管任何用户级学习数据；`srs-service` 只管学习状态，不存词条正文。
+
+## 2. 三个内容域与服务映射
+
+| 内容域 | 服务 | 管什么 | 不管什么 |
+|---|---|---|---|
+| 单词（内容） | word-service | 词条、词形、词关系、例句 | 学什么、何时复习 |
+| 学习 / 复习（调度） | srs-service + train-service | 抽词、会话、FSRS 调度、模型训练 | 词条内容、文章 |
+| 阅读（输入） | read-service | 文章、标注、生词率 | 词条生产、复习调度 |
+
+支撑服务：`user-service`（账号/设置）、`stats-service`（聚合报表）。
+
+## 3. 依赖拓扑
+
+```
+                    ┌─────────────┐
+                    │ user-service│ ◄── 所有服务鉴权
+                    └──────┬──────┘
+                           │
+   ┌───────────┐     ┌─────▼──────┐     ┌──────────────┐
+   │word-service│◄────│ srs-service│────►│train-service │
+   └─────┬─────┘     └─────┬──────┘     └──────┬───────┘
+         │                 │ 取复习记录         │ 算间隔
+         │ 取词义/词元归一  ▼                   │
+         │           ┌─────────────┐          │
+         └──────────►│ read-service│◄─────────┘
+                     └──────┬──────┘
+                            │ 统计数据
+                            ▼
+                     ┌─────────────┐
+                     │stats-service│ （只读聚合）
+                     └─────────────┘
+```
+
+调用方向（箭头 = 调用方 → 被调用方）：
+
+- `srs-service` → `word-service`（抽词后取详情）、`train-service`（评分后算下次间隔）
+- `read-service` → `word-service`（词元归一、取词义）、`srs-service`（查学习状态判定生词）
+- `train-service` → `srs-service`（训练时拉全量复习记录）
+- `stats-service` → `srs-service` / `read-service` / `train-service`（聚合）
+- 所有服务 → `user-service`（鉴权、取设置）
+
+**反向依赖一律禁止**：`word-service` 不调 `srs-service`；`train-service` 不写 `srs-service`；`read-service` 不写 `srs-service` 的表（生词本写入走 `srs-service` 公开接口）。
+
+## 4. 服务总览
+
+| 服务 | 库 | 自有数据 | 对外接口数（P0） |
+|---|---|---|---|
+| user-service | svc_user | 用户、设置、模型状态 | 8 |
+| word-service | svc_word | 词条、词形变化、词关系、例句 | 7 |
+| srs-service | svc_srs | 词书绑定、学习状态、复习记录、会话、生词本 | 16 |
+| train-service | svc_train | 通用参数、训练任务、专属模型 | 8 |
+| read-service | svc_read | 文章、词元索引、画布标注 | 11 |
+| stats-service | svc_stats | 每日快照、模型效果对比 | 5 |
+
+## 5. 边界红线（死规定）
+
+- `srs-service`：**绝对不能**硬编码 FSRS 间隔算法；必须调 `train-service.compute`。
+- `word-service`：**绝对不能**存任何用户级数据（学习状态、生词本、复习记录）。
+- `read-service`：**绝对不能**直接写 `srs-service` 的表；加生词本走 `srs-service` 公开接口。
+- `train-service`：**绝对不能**写学习记录或复习记录；它是纯计算服务。
+- `stats-service`：**绝对不能**产生可写数据、不能触发业务动作。
+
+## 6. 跨服务公共数据结构
+
+详见 [docs/02-api-contract.md](docs/02-api-contract.md) 第 1 节。三个跨服务复用的 JSON 形状：
+
+- `WordRef`：词的简版引用（id、拼写、音标、简释、掌握状态）
+- `LearningState`：用户对某词的学习状态（未学/学习中/熟悉/已掌握、连续无提示答对次数、下次复习时间）
+- `FSRSInterval`：`train-service.compute` 的返回（下次间隔、新稳定度、预测保留率）
