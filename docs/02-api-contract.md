@@ -133,7 +133,39 @@
 | GET | `/fsrs/train/status/{user_id}` | 训练进度 / 结果 | 服务间 | P2 |
 | POST | `/fsrs/model/switch` | 启用 / 回退模型 | 服务间 | P2 |
 
-`srs-service` 每次评分后必须调 `compute`；冷启动期 `compute` 用硬编码通用参数。
+`srs-service` 每次评分后必须调 `compute`；冷启动期 `compute` 用 `svc_train.fsrs_params_universal`
+里的通用参数（**参数是数据，不是代码常量**）。
+
+### 5.1 `POST /train/fsrs/compute` 字段定义
+
+算法与黄金用例见 [06-fsrs.md](06-fsrs.md)。请求：
+
+```json
+{
+  "user_id": "u_000001",
+  "word_id": "w_00000042",
+  "rating": "good",
+  "hint_level": "none",
+  "stability": 2.3065,
+  "difficulty": 2.1178,
+  "elapsed_days": 1,
+  "reviewed_at": "2026-12-11T03:20:15.123Z"
+}
+```
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `rating` | string | `again / hard / good / easy` |
+| `hint_level` | string | `none / l1 / l2 / l3`，仅留痕；覆盖规则由调用方映射好再传 `rating` |
+| `stability` | number \| null | `null` = 首次学习，按初始公式算 |
+| `difficulty` | number \| null | 同上 |
+| `elapsed_days` | number | 距上次复习天数，`< 0` 按 `0` 处理 |
+
+响应 `data`（即 §1 的 `FSRSInterval`）：
+
+```json
+{ "next_interval_days": 7, "new_stability": 7.3155, "new_difficulty": 2.1109, "retrievability": 0.9468 }
+```
 
 ## 6. read-service（前缀 `/read`）
 

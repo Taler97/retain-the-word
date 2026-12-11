@@ -1,0 +1,207 @@
+# 06 · FSRS 调度规格
+
+> 本文是 `train-service.compute` 的唯一算法说明，也是 srs 与 train 的接口依据。
+> 参数集见 [seeds/01_fsrs_params_universal.sql](../seeds/01_fsrs_params_universal.sql)，已灌入 `svc_train`。
+> 权威来源：[py-fsrs `scheduler.py`](https://github.com/open-spaced-repetition/py-fsrs/blob/main/fsrs/scheduler.py)（FSRS-6）。
+
+## 1. 职责边界
+
+- `train-service` 只做 **FSRS 数学**：给定旧状态 + 评分，返回新状态与间隔。
+- **入队规则归 `srs-service`**：包括「首评当天不进队列、次日起才复习」这条产品决策。
+- 两端都不得各自拍一套公式；本文与 `seeds/` 是唯一事实来源。
+
+## 2. 参数集
+
+`svc_train.fsrs_params_universal` 中 `version = 1` 的那一行：
+
+| 键 | 值 | 说明 |
+|---|---|---|
+| `algorithm` | `FSRS-6` | |
+| `weights` | 21 个浮点，见下 | py-fsrs `DEFAULT_PARAMETERS` 原值 |
+| `desired_retention` | `0.9` | 目标保留率 |
+| `maximum_interval` | `36500` | 间隔上限（天） |
+| `enable_fuzzing` | `false` | P0 关掉，保证契约测试可复现 |
+| `no_same_day_review` | `true` | 呼应「首评次日起复习」 |
+
+权重（下标 `w[0]`…`w[20]`）：
+
+```
+0.212, 1.2931, 2.3065, 8.2956, 6.4133, 0.8334, 3.0194, 0.001, 1.8722,
+0.1666, 0.796, 1.4835, 0.0614, 0.2629, 1.6483, 0.6014, 1.8729, 0.5425,
+0.0912, 0.0658, 0.1542
+```
+
+**换参数集 = 插入 `version + 1` 的新行**，不覆盖旧行，`enabled_at` 即生效时间。
+
+## 3. 派生常量
+
+```
+DECAY  = -w[20]                    = -0.1542
+FACTOR = desired_retention^(1/DECAY) - 1 = 0.9803464944
+```
+
+实现自检：算出来的 `FACTOR` 必须等于 `0.9803464944`（误差 < 1e-9），否则说明 `desired_retention` 或权重读错了。
+
+## 4. 状态量
+
+| 量 | 含义 | 落到哪 |
+|---|---|---|
+| `S` stability | 记忆稳定度，单位**天** | `learning_states.stability` |
+| `D` difficulty | 难度，范围 `[1, 10]` | `learning_states.difficulty` |
+| `R` retrievability | 当前保留率 `[0,1]` | `learning_states.retrievability` |
+
+`G` 是 FSRS 评分，取整数 `1..4`：`1=again 2=hard 3=good 4=easy`。
+
+## 5. 公式
+
+### 5.1 初始状态（首评）
+
+```
+S0(G) = w[G-1]                        下限 0.001
+D0(G) = w[4] - e^(w[5]·(G-1)) + 1      夹到 [1, 10]
+```
+
+**注意**：5.5 的均值回归里要用**未夹取**的 `D0(4)`（等于 `-4.7723`），别复用夹取后的值。
+
+### 5.2 保留率
+
+```
+R(t, S) = (1 + FACTOR · t / S) ^ DECAY      t = 距上次复习的天数，负数按 0
+```
+
+### 5.3 回顾成功（G ∈ {2,3,4}）
+
+```
+HP = (G == 2) ? w[15] : 1
+EB = (G == 4) ? w[16] : 1
+S' = S · (1 + e^w[8] · (11 - D) · S^(-w[9]) · (e^((1-R)·w[10]) - 1) · HP · EB)
+```
+
+### 5.4 遗忘（G == 1）
+
+```
+S_forget  = w[11] · D^(-w[12]) · ((S+1)^w[13] - 1) · e^((1-R)·w[14])
+S_short   = S / e^(w[17]·w[18])
+S'        = min(S_forget, S_short)
+```
+
+### 5.5 难度更新
+
+```
+ΔD      = -w[6] · (G - 3)
+damped  = (10 - D) · ΔD / 9
+D'      = w[7] · D0(4)_未夹取 + (1 - w[7]) · (D + damped)
+```
+
+最后把 `D'` 夹到 `[1, 10]`。
+
+### 5.6 间隔
+
+```
+I = round( (S' / FACTOR) · (desired_retention^(1/DECAY) - 1) )
+I = clamp(I, 1, maximum_interval)
+```
+
+**恒等式**：当前 `desired_retention = 0.9`，而 `FACTOR` 本身就是按 `0.9` 定义的，所以式子里的两个括号项互相抵消，**`I = round(S')`**。
+
+实现可以照此简化，但必须留注释写明「前提是 desired_retention = 0.9」，且单测要保留通用形式的用例——一旦将来把 retention 调成 0.85，简化写法就错了。
+
+## 6. 评分映射（已确认决策）
+
+| 来源 | 值 | 映射到 G |
+|---|---|---|
+| 新词三态自评 | `unknown` | `1` again |
+| | `vague` | `2` hard |
+| | `known` | `3` good |
+| 复习四档 | `again / hard / good / easy` | `1 / 2 / 3 / 4` |
+| 提示通过（hint_level ≠ none 且答对） | — | 强制 `2` hard，且 `consecutive_correct_no_hint = 0` |
+| 三级提示 / 未通过 | — | `1` again |
+
+`G = 4`（easy）目前只可能来自复习四档，新词三态映射不到它。
+
+## 7. 与「次日起复习」的适配
+
+产品决策是**首评当天不进复习队列**，FSRS 原版同一卡片当天可多次复习。适配方式：
+
+1. **首评**：srs 调 `compute`，但只用返回的 `S0` / `D0`；`next_review_at` 由 srs 直接置为**次日**，忽略 `next_interval_days`。
+2. **复习**：`next_review_at = reviewed_at + I 天`。
+3. 因为此后 `t ≥ 1`，5.4 里的 `S_short` 分支正常不会生效；实现仍保留 `min()`，防止补录或时钟异常导致 `t < 1` 时算出负数。
+
+## 8. `compute` 契约
+
+`POST /train/fsrs/compute`（服务间调用，见 [02-api-contract.md](02-api-contract.md) §5）
+
+请求：
+
+```json
+{
+  "user_id": "u_000001",
+  "word_id": "w_00000042",
+  "rating": "good",
+  "hint_level": "none",
+  "stability": 2.3065,
+  "difficulty": 2.1178,
+  "elapsed_days": 1,
+  "reviewed_at": "2026-12-11T03:20:15.123Z"
+}
+```
+
+- `stability` / `difficulty` 为 `null` 表示首次学习，走 5.1。
+- `hint_level ∈ {none, l1, l2, l3}`，用于 6 的覆盖规则（调用方也可直接传映射后的 rating，本字段仅作留痕）。
+
+响应 `data`：
+
+```json
+{
+  "next_interval_days": 7,
+  "new_stability": 7.3155,
+  "new_difficulty": 2.1109,
+  "retrievability": 0.9468
+}
+```
+
+- 首次学习时 `next_interval_days` 也照算返回，但 srs 按第 7 节忽略它。
+- 参数不存在（表空）→ `500 / 90001`，**不要**用硬编码兜底悄悄算。
+- `train` 整体不可用 → srs 用 **配置下发**的同一套权重本地算（`04-dev-handbook` 的兜底要求）。权重走配置，不许写进 srs 代码，否则「srs 禁止硬编码间隔算法」的红线就破了。
+
+## 9. 黄金用例（契约测试基线）
+
+下面是按第 5 节公式算出的参考值，`desired_retention = 0.9`、`enable_fuzzing = false`。
+Java 实现与测试必须逐项对上（`S`、`D`、`I` 保留 4 位小数比对）。
+
+**首评**
+
+| 自评 | G | S0 | D0 |
+|---|---|---|---|
+| unknown | 1 | 0.2120 | 6.4133 |
+| vague | 2 | 1.2931 | 5.1122 |
+| known | 3 | 2.3065 | 2.1181 |
+| （easy，当前用不到） | 4 | 8.2956 | 1.0000 |
+
+**复习**（起始 `S=2.3065, D=2.1178`，即一个刚学会的词）
+
+| 场景 | t（天） | 评分 | R | S' | D' | I |
+|---|---|---|---|---|---|---|
+| 到期复习 | 1 | good | 0.9468 | 7.3155 | 2.1109 | 7 |
+| 到期复习 | 1 | again | 0.9468 | 0.5713 | 7.3944 | 1 |
+| 到期复习 | 1 | hard | 0.9468 | 5.3189 | 4.7527 | 5 |
+| 到期复习 | 1 | easy | 0.9468 | 11.6878 | 1.0000 | 12 |
+
+**其它边界**
+
+| 场景 | 起始 S | 起始 D | t | 评分 | R | S' | D' | I |
+|---|---|---|---|---|---|---|---|---|
+| 提前复习 | 10.0000 | 3.0000 | 2 | good | 0.9728 | 17.7671 | 2.9922 | 18 |
+| 逾期复习 | 10.0000 | 3.0000 | 30 | good | 0.8094 | 68.0768 | 2.9922 | 68 |
+| 长期词逾期 | 100.0000 | 2.5000 | 200 | good | 0.8459 | 434.9462 | 2.4927 | 435 |
+
+`t = 0` 时 `R = 1.000000`（由 5.2 直接得出，用于防除零）。
+
+> 这些数值由 py-fsrs 公式转写计算得出，**未经官方实现的机器校验**（当前环境无法安装 `fsrs` 包）。
+> 等 train-service 落地后，应在 CI 里用官方 `fsrs` 库跑一遍同样用例做交叉验证，不一致以官方为准并同步改本文。
+
+## 10. 参考
+
+- [py-fsrs scheduler.py](https://github.com/open-spaced-repetition/py-fsrs/blob/main/fsrs/scheduler.py)（公式与默认权重来源）
+- [ts-fsrs 文档](https://github.com/open-spaced-repetition/ts-fsrs)（TypeScript 实现，可作 Java 移植参照）
+- [The Algorithm wiki](https://github.com/open-spaced-repetition/fsrs4anki/wiki/The-Algorithm)（模型推导）
