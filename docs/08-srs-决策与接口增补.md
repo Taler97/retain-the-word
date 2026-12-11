@@ -143,6 +143,8 @@ new       : 从未复习过
 | 新增请求头 | `X-User-TZ` | D-2，可选，IANA 时区名 |
 | 新增响应字段 | `GET /srs/today` → `backlog`, `new_words_effective` | D-4，前端要展示"今天为什么只有 10 个新词" |
 | 新增响应字段 | `POST /srs/review/submit` → `degraded: bool` | D-6，降级时前端可提示"排期稍后更新" |
+| 新增环境变量 | `SRS_FAKE_COMPUTE=true` | 联调开关：不调 train-service，按固定表返回间隔（again 1 / hard 3 / good 7 / easy 15 天）。`degraded=false`、`reason=fake`，S/D 原样回传供前端展示；前端联调不必等 train 服务 |
+| 实现约束 | 无接口变化 | 复习提交/新词提交的多写（记录 + 状态 + 当日抽词标记 + 会话游标）在**同一事务**内，靠 `db.transaction()` 的 ContextVar 让 repo 层自动复用连接 |
 
 ---
 
@@ -162,7 +164,7 @@ new       : 从未复习过
 
 真库跑通之后补的几条，全部是**实现层踩出来的**，不是纸上推演。
 
-### D-8 数据库会话时区必须钉死 UTC
+### D-10 数据库会话时区必须钉死 UTC
 
 `learning_states.next_review_at` 这类列是 `timestamp without time zone`，约定存 UTC（docs/06 §2）。
 但 PG 的 `now()` / `current_date` 按**会话时区**求值：
@@ -176,7 +178,7 @@ new       : 从未复习过
 
 > 同一坑也解释了为什么本地"到期复习"集成测试一开始是红的：测试里 `UPDATE ... now() - interval '1 hour'` 写进去的是本地时间。
 
-### D-9 分页接口一律带 `total`
+### D-11 分页接口一律带 `total`
 
 docs/02 §0.3 要求列表响应含 `total`。实现时漏了两处，已补：
 `GET /srs/internal/reviews/export` 和 `GET /srs/internal/states/{user_id}` 现在都返回 `total`

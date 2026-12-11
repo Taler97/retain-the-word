@@ -12,7 +12,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from typing import Any, Sequence
 
-from app import clients, repo
+from app import clients, db, repo
 from app.config import get_settings
 from app.domain import draw as draw_mod
 from app.domain import mapping, ordering, schedule
@@ -333,29 +333,31 @@ async def submit_new_word(
     stability = outcome.stability if not outcome.degraded else None
     difficulty = outcome.difficulty if not outcome.degraded else None
 
-    await repo.insert_new_word_record(user_id, word_id, self_eval)
-    await repo.upsert_state(
-        user_id=user_id,
-        word_id=word_id,
-        mastery="learning",
-        stability=stability,
-        difficulty=difficulty,
-        retrievability=1.0,
-        next_review_at=next_review_at,
-        last_reviewed_at=now,
-        consecutive_correct_no_hint=1 if rating in ("good", "easy") else 0,
-        total_hints=0,
-        last_result=rating,
-        lapses=0,
-    )
+    # docs/07：状态、记录、当日抽词标记、会话游标要么一起成，要么一起不成
+    async with db.transaction():
+        await repo.insert_new_word_record(user_id, word_id, self_eval)
+        await repo.upsert_state(
+            user_id=user_id,
+            word_id=word_id,
+            mastery="learning",
+            stability=stability,
+            difficulty=difficulty,
+            retrievability=1.0,
+            next_review_at=next_review_at,
+            last_reviewed_at=now,
+            consecutive_correct_no_hint=1 if rating in ("good", "easy") else 0,
+            total_hints=0,
+            last_result=rating,
+            lapses=0,
+        )
 
-    draw_date = schedule.local_date(now, tz)
-    draw_row = await repo.fetch_one_draw_id(user_id, draw_date)
-    if draw_row:
-        await repo.mark_draw_word(int(draw_row["id"]), word_id, "learned")
+        draw_date = schedule.local_date(now, tz)
+        draw_row = await repo.fetch_one_draw_id(user_id, draw_date)
+        if draw_row:
+            await repo.mark_draw_word(int(draw_row["id"]), word_id, "learned")
 
-    cursor = word_ids.index(word_id) + 1
-    await repo.set_session_cursor(session_uid, cursor)
+        cursor = word_ids.index(word_id) + 1
+        await repo.set_session_cursor(session_uid, cursor)
 
     return {
         "word_id": word_id,
@@ -472,35 +474,37 @@ async def submit_review(
         reviewed=True, stability=stability_after, consecutive=consecutive
     )
 
-    await repo.insert_review_record(
-        user_id=user_id,
-        word_id=word_id,
-        rating=effective,
-        hint_level=hint_level,
-        interval_before=interval_before,
-        interval_after=interval_after,
-        stability_before=stability_before,
-        stability_after=stability_after,
-        model_kind=model_kind,
-        reviewed_at=now,
-    )
-    await repo.upsert_state(
-        user_id=user_id,
-        word_id=word_id,
-        mastery=mastery,
-        stability=stability_after,
-        difficulty=difficulty_after,
-        retrievability=None,
-        next_review_at=next_review_at,
-        last_reviewed_at=now,
-        consecutive_correct_no_hint=consecutive,
-        total_hints=int(state["total_hints"]) + hints_added,
-        last_result=effective,
-        lapses=lapses,
-    )
+    # 复习记录 + 状态 + 游标同一事务：中途失败不能留下"记录写了状态没写"
+    async with db.transaction():
+        await repo.insert_review_record(
+            user_id=user_id,
+            word_id=word_id,
+            rating=effective,
+            hint_level=hint_level,
+            interval_before=interval_before,
+            interval_after=interval_after,
+            stability_before=stability_before,
+            stability_after=stability_after,
+            model_kind=model_kind,
+            reviewed_at=now,
+        )
+        await repo.upsert_state(
+            user_id=user_id,
+            word_id=word_id,
+            mastery=mastery,
+            stability=stability_after,
+            difficulty=difficulty_after,
+            retrievability=None,
+            next_review_at=next_review_at,
+            last_reviewed_at=now,
+            consecutive_correct_no_hint=consecutive,
+            total_hints=int(state["total_hints"]) + hints_added,
+            last_result=effective,
+            lapses=lapses,
+        )
 
-    cursor = word_ids.index(word_id) + 1
-    await repo.set_session_cursor(session_uid, cursor)
+        cursor = word_ids.index(word_id) + 1
+        await repo.set_session_cursor(session_uid, cursor)
 
     return {
         "word_id": word_id,

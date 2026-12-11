@@ -31,6 +31,10 @@ class ComputeOutcome:
 
 DEGRADED = ComputeOutcome(stability=None, difficulty=None, interval=None, degraded=True)
 
+# SRS_FAKE_COMPUTE=true 时的固定间隔（单位天，按内部 grade 1..4）。
+# 只服务联调演示：没有 train-service 也能把「学 → 复习 → 记录」跑完整。
+FAKE_INTERVALS = {1: 1, 2: 3, 3: 7, 4: 15}
+
 
 @dataclass(frozen=True, slots=True)
 class UserSettings:
@@ -56,6 +60,16 @@ async def compute_interval(
 ) -> ComputeOutcome:
     """调 FSRS compute。超时 300ms、重试 1 次，仍失败则降级（D-6）。"""
     s = get_settings()
+    if s.fake_compute:
+        # 联调开关：不碰网络，直接按评分查表；S/D 原样回传，方便前端看到"没推进"以外的假数据
+        return ComputeOutcome(
+            stability=stability,
+            difficulty=difficulty,
+            interval=FAKE_INTERVALS.get(rating, 1),
+            model_kind="universal",
+            degraded=False,
+            reason="fake",
+        )
     if not s.train_service_url:
         return ComputeOutcome(None, None, None, degraded=True, reason="train_service_url 未配置")
 

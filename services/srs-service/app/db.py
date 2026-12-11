@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+from contextvars import ContextVar
 from typing import Any
 
 try:  # 只有真正连库时才需要 asyncpg；纯逻辑测试不该被依赖卡住
@@ -19,6 +20,9 @@ from app.config import get_settings
 log = logging.getLogger("srs.db")
 
 _pool: asyncpg.Pool | None = None
+
+# 事务打开时，把当前连接挂在这里；fetch_*/execute 优先复用它（repo 层零改动）
+_current_conn: ContextVar[Any] = ContextVar("srs_db_current_conn", default=None)
 
 
 async def _init_connection(conn: asyncpg.Connection) -> None:
@@ -95,28 +99,56 @@ def pool() -> asyncpg.Pool:
 
 
 async def fetch_all(sql: str, *args: Any) -> list[asyncpg.Record]:
-    async with pool().acquire() as conn:
+    conn = _current_conn.get()
+    if conn is not None:
         return await conn.fetch(sql, *args)
+    async with pool().acquire() as c:
+        return await c.fetch(sql, *args)
 
 
 async def fetch_one(sql: str, *args: Any) -> asyncpg.Record | None:
-    async with pool().acquire() as conn:
+    conn = _current_conn.get()
+    if conn is not None:
         return await conn.fetchrow(sql, *args)
+    async with pool().acquire() as c:
+        return await c.fetchrow(sql, *args)
 
 
 async def fetch_val(sql: str, *args: Any) -> Any:
-    async with pool().acquire() as conn:
+    conn = _current_conn.get()
+    if conn is not None:
         return await conn.fetchval(sql, *args)
+    async with pool().acquire() as c:
+        return await c.fetchval(sql, *args)
 
 
 async def execute(sql: str, *args: Any) -> str:
-    async with pool().acquire() as conn:
+    conn = _current_conn.get()
+    if conn is not None:
         return await conn.execute(sql, *args)
+    async with pool().acquire() as c:
+        return await c.execute(sql, *args)
 
 
 def transaction():
-    """用法：`async with transaction() as conn:`"""
+    """用法：`async with transaction() as conn:`
+
+    进入后，本协程内的 fetch_*/execute 自动复用这条连接（ContextVar 传递），
+    所以 repo 层不用改签名，多写操作就落在同一个事务里。
+
+    连接池没初始化（纯逻辑单测 / FakeRepo）时退化成空事务，不改变行为。
+    """
+    if not is_ready():
+        return _NullTx()
     return _TxContext()
+
+
+class _NullTx:
+    async def __aenter__(self) -> None:
+        return None
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        return None
 
 
 class _TxContext:
@@ -124,6 +156,7 @@ class _TxContext:
         self._conn = await pool().acquire()
         self._tx = self._conn.transaction()
         await self._tx.start()
+        self._token = _current_conn.set(self._conn)
         return self._conn
 
     async def __aexit__(self, exc_type, exc, tb) -> None:
@@ -133,4 +166,5 @@ class _TxContext:
             else:
                 await self._tx.rollback()
         finally:
+            _current_conn.reset(self._token)
             await pool().release(self._conn)

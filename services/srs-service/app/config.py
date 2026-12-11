@@ -59,6 +59,8 @@ class Settings:
     train_service_url: str = field(default_factory=lambda: _env("SRS_TRAIN_SERVICE_URL", "http://train-service:8005"))
     train_timeout_ms: int = field(default_factory=lambda: _env_int("SRS_TRAIN_TIMEOUT_MS", 300))  # D-6
     train_retries: int = field(default_factory=lambda: _env_int("SRS_TRAIN_RETRIES", 1))  # D-6
+    # 联调开关：不真调 train-service，按固定间隔表返回（前端/read 线演示用）
+    fake_compute: bool = field(default_factory=lambda: _env_bool("SRS_FAKE_COMPUTE", False))
 
     # 业务默认值
     default_tz: str = field(default_factory=lambda: _env("SRS_DEFAULT_TZ", "Asia/Shanghai"))  # D-2

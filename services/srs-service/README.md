@@ -77,6 +77,10 @@ curl -H "X-User-Id: 7" -X POST localhost:8002/srs/draw
 `/readyz` 在连接池未就绪时返回 503。启动时连不上库默认只告警不退出，
 要"连不上就退出"的生产语义，设 `SRS_STRICT_STARTUP=true`。
 
+**没有 train-service 也能跑完整学习流程**：设 `SRS_FAKE_COMPUTE=true`，提交新词/复习时
+按固定表返回间隔（again 1 / hard 3 / good 7 / easy 15 天，`degraded=false`、`reason=fake`），
+适合前端联调或演示；它不写假稳定性，S/D 原样回传。
+
 ## 真库联调（推荐，比 fake 更能抓 SQL 错）
 
 `tests/test_integration_pg.py` 默认 skip，只有给了真库才跑：
@@ -92,7 +96,7 @@ pytest -q                 # 含 2 条真库用例：学新词落库 / 到期复�
 应用的 `now()` 是 naive UTC，而 PG 的 `now()` 按**会话时区**算，
 所以连接池必须用启动参数 `server_settings={"timezone": "UTC"}` 钉死（`app/db.py`）。
 只在 `init` 钩子里 `SET TIME ZONE` 不够——asyncpg 回池会 `RESET ALL` 抹掉它。
-详见 [docs/08](../../docs/08-srs-决策与接口增补.md) D-8。
+详见 [docs/08](../../docs/08-srs-决策与接口增补.md) D-10。
 
 依赖：`fastapi`、`uvicorn`、`pydantic`、`asyncpg`、`httpx`、`tzdata`。`asyncpg` 缺失时进程仍可启动（仅 `/healthz` 可用），所有取数接口会明确报错，不会静默返回空。
 
@@ -100,7 +104,9 @@ pytest -q                 # 含 2 条真库用例：学新词落库 / 到期复�
 - `tests/test_fsrs_golden.py`：不测本服务（FSRS 在 train-service）
 - `tests/test_api.py`：17 个 HTTP 端到端用例（fake repo/clients），覆盖抽词配额、幂等、次日到期、提示降档、降级不写脏、断点续学、生词本、内部导出
 - `tests/test_clients.py`：8 个下游客户端用例（重试、5xx 不重试、坏 payload、设置回落）
-- 合计 **175 passed**
+- `tests/test_fake_compute.py`：3 例，验证 `SRS_FAKE_COMPUTE` 开关，以及"开关关着时降级老路径不被破坏"
+- `tests/test_integration_pg.py`：4 例真实 PG（学新词落库 / 到期复习 / 事务回滚 / 事务提交）
+- 合计 **182 passed**（含 4 例真库；无库时 178 passed / 4 skipped）
 
 ## P0 交付
 - [x] 词书管理、分层抽词
@@ -108,5 +114,7 @@ pytest -q                 # 含 2 条真库用例：学新词落库 / 到期复�
 - [x] 调 train.compute 算间隔（含降级）
 - [x] 断点续学、生词本、连续天数
 - [x] 内部接口：批量查学习状态、导出复习记录
-- [ ] 真实 PostgreSQL 集成测试（等 `SRS_DATABASE_URL` 可用）
+- [x] 真实 PostgreSQL 集成测试（`tests/test_integration_pg.py`）
 - [ ] 与 word-service 联调（词条正文、释义、发音）
+- [ ] `draw` 的并发幂等仍靠唯一约束兜底（`ON CONFLICT DO NOTHING`），未压测
+- [ ] 复习提交/新词提交已同事务；draw 的并发幂等仍靠唯一约束兜底

@@ -120,3 +120,50 @@ async def test_review_path_after_due(db, uid):
         assert records["records"][0]["rating"] in {"again", "hard", "good", "easy"}
     finally:
         await _cleanup(db, uid)
+
+
+async def test_transaction_rolls_back_everything(db, uid):
+    """事务里的多写要么全成、要么全不成（docs/07 事务边界）。"""
+    from app import repo
+
+    try:
+        now_naive = datetime.now(timezone.utc).replace(tzinfo=None)  # 库里存 naive UTC
+        async with db.transaction():
+            await repo.insert_new_word_record(uid, 1, "known")
+            await repo.upsert_state(
+                user_id=uid,
+                word_id=1,
+                mastery="learning",
+                stability=2.5,
+                difficulty=5.0,
+                retrievability=None,
+                next_review_at=now_naive + timedelta(days=1),
+                last_reviewed_at=now_naive,
+                consecutive_correct_no_hint=1,
+                total_hints=0,
+                last_result="good",
+                lapses=0,
+            )
+            raise RuntimeError("故意炸掉，验证回滚")
+
+        raise AssertionError("上面的 RuntimeError 应该把事务炸掉")
+    except RuntimeError:
+        n_rec = await db.fetch_val("SELECT count(*) FROM new_word_records WHERE user_id = $1", uid)
+        n_state = await db.fetch_val("SELECT count(*) FROM learning_states WHERE user_id = $1", uid)
+        assert n_rec == 0, "回滚后 new_word_records 不应留痕"
+        assert n_state == 0, "回滚后 learning_states 不应留痕"
+    finally:
+        await _cleanup(db, uid)
+
+
+async def test_transaction_commits_on_success(db, uid):
+    from app import repo
+
+    try:
+        async with db.transaction():
+            await repo.insert_new_word_record(uid, 1, "known")
+            await repo.insert_new_word_record(uid, 2, "vague")
+        n = await db.fetch_val("SELECT count(*) FROM new_word_records WHERE user_id = $1", uid)
+        assert n == 2
+    finally:
+        await _cleanup(db, uid)
