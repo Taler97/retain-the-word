@@ -22,8 +22,8 @@
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/srs/books?category=` | 词书列表 |
-| GET | `/srs/books/{id}` | 词书详情（含进度） |
+| GET | `/srs/books?category=` | 词书列表（含 `learned_count`/`progress`/`joined`/`is_current`/`completed`） |
+| GET | `/srs/books/{id}` | 词书详情（进度按"已学词/总词"实时算，98% = 本册完成） |
 | POST | `/srs/books/{id}/join` | 选词书（幂等，切当前书不丢进度） |
 | GET | `/srs/today` | 今日任务：again / due / new 三段 + 积压告警 |
 | POST | `/srs/draw` | 抽词（同日幂等；`reused=true` 表示命中今日抽词） |
@@ -106,7 +106,7 @@ pytest -q                 # 含 2 条真库用例：学新词落库 / 到期复�
 - `tests/test_clients.py`：8 个下游客户端用例（重试、5xx 不重试、坏 payload、设置回落）
 - `tests/test_fake_compute.py`：3 例，验证 `SRS_FAKE_COMPUTE` 开关，以及"开关关着时降级老路径不被破坏"
 - `tests/test_integration_pg.py`：5 例真实 PG（学新词落库 / 到期复习 / 事务回滚 / 事务提交 / 并发抽词只收敛一批）
-- 合计 **183 passed**（含 5 例真库；无库时 178 passed / 5 skipped）
+- 合计 **185 passed**（含 5 例真库；无库时 180 passed / 5 skipped）
 
 ## P0 交付
 - [x] 词书管理、分层抽词

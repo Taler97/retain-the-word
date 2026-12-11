@@ -423,3 +423,44 @@ async def test_internal_export_paginates(api, env):
         "interval_before", "interval_after",
         "stability_before", "stability_after",
     }
+
+
+# ---------------------------------------------------------------------------
+# 词书进度（PRD 4.2：98% = 本册完成）
+# ---------------------------------------------------------------------------
+
+
+async def test_books_list_carries_progress(api, env):
+    fake, _ = env
+    data = await _join_and_draw(api)
+    session = await _open_new_session(api)
+    for item in data["words"]:
+        await _submit_new(api, session["session_id"], item["word_id"])
+
+    books = (await api.get("/srs/books")).json()["data"]
+    b = next(x for x in books if x["id"] == 1)
+    assert b["total_count"] == 300
+    assert b["learned_count"] == 20        # 当日 20 词全部学过
+    assert b["progress"] == 7              # round(20/300*100)
+    assert b["joined"] is True
+    assert b["is_current"] is True
+    assert b["completed"] is False
+
+
+async def test_book_detail_progress_and_completion(api, env):
+    fake, _ = env
+    await api.post("/srs/books/1/join")
+    # 直接造 294 个已学词 → 98% 完成
+    for wid in range(1, 295):
+        fake.states[(7, wid)] = {
+            "user_id": 7, "word_id": wid, "mastery": "learning",
+            "stability": 1.0, "difficulty": 5.0, "retrievability": None,
+            "next_review_at": utcnow(), "last_reviewed_at": utcnow(),
+            "consecutive_correct_no_hint": 0, "total_hints": 0,
+            "last_result": "good", "lapses": 0,
+        }
+    d = (await api.get("/srs/books/1")).json()["data"]
+    assert d["learned_count"] == 294
+    assert d["progress"] == 98
+    assert d["completed"] is True
+    assert d["joined"] is True

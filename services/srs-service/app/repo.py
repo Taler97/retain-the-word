@@ -19,16 +19,30 @@ from app.db import execute, fetch_all, fetch_one, fetch_val
 # ---------------------------------------------------------------------------
 
 
-async def list_books(category: str | None = None, limit: int = 100) -> list[Any]:
-    if category:
-        return await fetch_all(
-            """SELECT id, name, description, total_count, category, difficulty
-                 FROM books WHERE category = $1 ORDER BY id LIMIT $2""",
-            category, limit,
-        )
+async def list_books_for_user(
+    user_id: int, category: str | None = None, limit: int = 100
+) -> list[Any]:
+    """词书列表 + 该用户对每本书的已学词数（进度按"已学/总数"算，不读 user_books.progress 的陈旧值）。"""
+    where = "WHERE b.category = $2" if category else ""
+    params: list[Any] = [user_id] + ([category] if category else [])
+    n = len(params) + 1
     return await fetch_all(
-        """SELECT id, name, description, total_count, category, difficulty
-             FROM books ORDER BY id LIMIT $1""",
+        f"""
+        SELECT b.id, b.name, b.description, b.category, b.difficulty,
+               count(bw.word_id) AS total_count,
+               count(*) FILTER (WHERE ls.mastery <> 'new') AS learned_count,
+               coalesce(ub.is_current, false) AS is_current,
+               (ub.book_id IS NOT NULL) AS joined
+          FROM books b
+          LEFT JOIN book_words bw ON bw.book_id = b.id
+          LEFT JOIN learning_states ls ON ls.word_id = bw.word_id AND ls.user_id = $1
+          LEFT JOIN user_books ub ON ub.book_id = b.id AND ub.user_id = $1
+          {where}
+         GROUP BY b.id, ub.book_id, ub.is_current
+         ORDER BY b.id
+         LIMIT ${n}
+        """,
+        *params,
         limit,
     )
 
@@ -71,6 +85,18 @@ async def current_book_id(user_id: int) -> Mapping[str, Any] | None:
 
 async def book_word_count(book_id: int) -> int:
     row = await fetch_one("SELECT count(*) AS n FROM book_words WHERE book_id = $1", book_id)
+    return int(row["n"]) if row else 0
+
+
+async def learned_words_in_book(user_id: int, book_id: int) -> int:
+    """本书中该用户"已开过学"的词数（mastery 非 new，跳过不算）。"""
+    row = await fetch_one(
+        """SELECT count(*) AS n
+             FROM book_words bw
+             JOIN learning_states ls ON ls.word_id = bw.word_id AND ls.user_id = $1
+            WHERE bw.book_id = $2 AND ls.mastery <> 'new'""",
+        user_id, book_id,
+    )
     return int(row["n"]) if row else 0
 
 

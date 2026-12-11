@@ -60,8 +60,10 @@ async def readyz() -> JSONResponse:
 
 
 @router.get("/srs/books")
-async def books(category: str | None = Query(default=None), _: Identity = Depends(get_identity)):
-    return ok(await service.list_books(category))
+async def books(
+    category: str | None = Query(default=None), user: Identity = Depends(get_identity)
+):
+    return ok(await service.list_books(user.user_id, category))
 
 
 @router.get("/srs/books/{book_id}")

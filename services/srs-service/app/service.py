@@ -30,6 +30,9 @@ log = logging.getLogger("srs.service")
 #: 单次新词会话 / 复习会话的最大容量
 MAX_SESSION_SIZE = 500
 
+#: PRD 4.2：一本书学到 98% 即"本册完成"，前端据此提示切换下一本
+COMPLETION_PCT = 98
+
 
 def utcnow() -> datetime:
     """naive UTC，与库里 `timestamp without time zone` 对齐。"""
@@ -54,19 +57,35 @@ def _seed_for(user_id: int, day) -> int:
 # ---------------------------------------------------------------------------
 
 
-async def list_books(category: str | None = None) -> list[dict]:
-    rows = await repo.list_books(category)
-    return [
-        {
-            "id": r["id"],
-            "name": r["name"],
-            "description": r["description"],
-            "total_count": r["total_count"],
-            "category": r["category"],
-            "difficulty": r["difficulty"],
-        }
-        for r in rows
-    ]
+def _pct(learned: int, total: int) -> int:
+    if total <= 0:
+        return 0
+    return min(100, round(learned * 100 / total))
+
+
+async def list_books(user_id: int, category: str | None = None) -> list[dict]:
+    rows = await repo.list_books_for_user(user_id, category)
+    out: list[dict] = []
+    for r in rows:
+        total = int(r["total_count"] or 0)
+        learned = int(r["learned_count"] or 0)
+        pct = _pct(learned, total)
+        out.append(
+            {
+                "id": r["id"],
+                "name": r["name"],
+                "description": r["description"],
+                "total_count": total,
+                "learned_count": learned,
+                "progress": pct,
+                "joined": bool(r["joined"]),
+                "is_current": bool(r["is_current"]),
+                "completed": pct >= COMPLETION_PCT,
+                "category": r["category"],
+                "difficulty": r["difficulty"],
+            }
+        )
+    return out
 
 
 async def book_detail(user_id: int, book_id: int) -> dict:
@@ -74,15 +93,21 @@ async def book_detail(user_id: int, book_id: int) -> dict:
     if not book:
         raise ApiError(ERR_BOOK_NOT_FOUND, f"词书不存在：{book_id}")
     ub = await repo.get_user_book(user_id, book_id)
+    total = await repo.book_word_count(book_id)
+    learned = await repo.learned_words_in_book(user_id, book_id)
+    pct = _pct(learned, total)
     return {
         "id": book["id"],
         "name": book["name"],
         "description": book["description"],
-        "total_count": book["total_count"],
+        "total_count": total,
+        "learned_count": learned,
+        "progress": pct,
+        "completed": pct >= COMPLETION_PCT,
         "category": book["category"],
         "difficulty": book["difficulty"],
         "joined": ub is not None,
-        "progress": ub["progress"] if ub else 0,
+        "is_current": bool(ub["is_current"]) if ub else False,
     }
 
 
@@ -91,7 +116,15 @@ async def join_book(user_id: int, book_id: int) -> dict:
     if not book:
         raise ApiError(ERR_BOOK_NOT_FOUND, f"词书不存在：{book_id}")
     ub = await repo.upsert_user_book(user_id, book_id, make_current=True)
-    return {"book_id": book_id, "is_current": ub["is_current"], "progress": ub["progress"]}
+    total = await repo.book_word_count(book_id)
+    learned = await repo.learned_words_in_book(user_id, book_id)
+    return {
+        "book_id": book_id,
+        "is_current": ub["is_current"],
+        "progress": _pct(learned, total),
+        "total_count": total,
+        "learned_count": learned,
+    }
 
 
 async def _resolve_book_id(user_id: int, book_id: int | None) -> int:

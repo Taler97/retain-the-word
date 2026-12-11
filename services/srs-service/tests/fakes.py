@@ -13,8 +13,10 @@ from typing import Any
 from app.clients import ComputeOutcome
 
 REPO_FUNCTIONS = [
-    "list_books",
+    "list_books_for_user",
     "get_book",
+    "book_word_count",
+    "learned_words_in_book",
     "get_user_book",
     "upsert_user_book",
     "current_book_id",
@@ -88,10 +90,42 @@ class FakeRepo:
 
     # -- 词书 --------------------------------------------------------------
 
-    async def list_books(self, category: str | None = None) -> list[dict]:
-        return [
-            b for b in self.books.values() if category is None or b["category"] == category
-        ]
+    async def list_books_for_user(
+        self, user_id: int, category: str | None = None, limit: int = 100
+    ) -> list[dict]:
+        out: list[dict] = []
+        for b in self.books.values():
+            if category is not None and b["category"] != category:
+                continue
+            ub = self.user_books.get((user_id, b["id"]))
+            learned = self.learned_words_in_book_sync(user_id, b["id"])
+            out.append(
+                {
+                    **b,
+                    "total_count": self.book_word_count_sync(b["id"]),
+                    "learned_count": learned,
+                    "is_current": bool(ub["is_current"]) if ub else False,
+                    "joined": ub is not None,
+                }
+            )
+        return out[:limit]
+
+    async def book_word_count(self, book_id: int) -> int:
+        return self.book_word_count_sync(book_id)
+
+    async def learned_words_in_book(self, user_id: int, book_id: int) -> int:
+        return self.learned_words_in_book_sync(user_id, book_id)
+
+    def book_word_count_sync(self, book_id: int) -> int:
+        return sum(1 for r in self.book_words if r["book_id"] == book_id)
+
+    def learned_words_in_book_sync(self, user_id: int, book_id: int) -> int:
+        words = {r["word_id"] for r in self.book_words if r["book_id"] == book_id}
+        return sum(
+            1
+            for (uid, wid), st in self.states.items()
+            if uid == user_id and wid in words and st.get("mastery") != "new"
+        )
 
     async def get_book(self, book_id: int) -> dict | None:
         return self.books.get(book_id)

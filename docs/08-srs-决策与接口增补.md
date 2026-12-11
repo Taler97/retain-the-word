@@ -145,7 +145,18 @@ new       : 从未复习过
 | 新增响应字段 | `POST /srs/review/submit` → `degraded: bool` | D-6，降级时前端可提示"排期稍后更新" |
 | 新增环境变量 | `SRS_FAKE_COMPUTE=true` | 联调开关：不调 train-service，按固定表返回间隔（again 1 / hard 3 / good 7 / easy 15 天）。`degraded=false`、`reason=fake`，S/D 原样回传供前端展示；前端联调不必等 train 服务 |
 | 响应字段统一 | `GET /srs/session/new`、`GET /srs/session/review` → `session_id` | 与请求体 `session_id` 同名（内部列仍叫 `session_uid`）。续学传 `?session_id=` 保持不变 |
+| 新增响应字段 | `GET /srs/books`、`GET /srs/books/{id}`、`POST /srs/books/{id}/join` → `learned_count`/`total_count`/`progress`/`completed`/`joined`/`is_current` | D-9，进度实时算 |
 | 实现约束 | 无接口变化 | 复习提交/新词提交的多写（记录 + 状态 + 当日抽词标记 + 会话游标）在**同一事务**内，靠 `db.transaction()` 的 ContextVar 让 repo 层自动复用连接 |
+
+---
+
+## D-9 词书进度：实时算，不信任 `user_books.progress`
+
+**决策**：`progress = round(已学词数 / 本书总词数 × 100)`，"已学" = 该用户在 `learning_states` 里 `mastery <> 'new'` 的词（跳过的不算）；`progress >= 98` 时回 `completed: true`（PRD 4.2 "本册完成"）。`user_books.progress` 字段**不再作为读源**（只在 join 时写 0）。
+
+**为什么**：进度是多表事实的聚合，写时维护必然漂移（学词、复习、删库重置都会改）；实时用一条 SQL 聚合，永远与调度状态一致，也省掉"学到一半进程崩了进度没涨"的修复任务。
+
+**代价**：`GET /srs/books` 每本书一次 join + 聚合，词书页（几十本）量级无压力；`GET /srs/books/{id}` 多两条小查询。
 
 ---
 
