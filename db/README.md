@@ -1,0 +1,76 @@
+# db · 数据库基线
+
+6 个服务 = 6 个独立库，一服务一角色，**无跨库访问**。这里是它们的版本化基线。
+
+## 目录
+
+```
+db/
+├── baseline/                    # 基线快照 = 当前表结构的权威副本
+│   ├── 00-roles-and-databases.sql   # 6 个角色 + 6 个库 + 连接权限
+│   ├── 01-svc_user.sql
+│   ├── 02-svc_word.sql
+│   ├── 03-svc_srs.sql
+│   ├── 04-svc_train.sql
+│   ├── 05-svc_read.sql
+│   └── 06-svc_stats.sql
+└── migrations/                  # 增量 DDL（按需创建）
+```
+
+`baseline` 是 **当前状态的完整快照**，由 `pg_dump --schema-only` 导出，不是手写的。
+`migrations` 是**基线之后**的增量。新环境重建 = 先跑 `00`，再按编号跑 `01`~`06`，最后跑 migrations。
+
+## 现状（2026-12-11 在 B 机实施并验证）
+
+| 库 | 表数 | 角色 | 数据 |
+|---|---|---|---|
+| svc_user | 2 | `svc_user` | 空 |
+| svc_word | 4 | `svc_word` | words 6000 / word_inflections 19098 |
+| svc_srs | 10 | `svc_srs` | 空 |
+| svc_train | 3 | `svc_train` | 空 |
+| svc_read | 4 | `svc_read` | 空 |
+| svc_stats | 1 | `svc_stats` | 空 |
+
+已验证：6 个角色均能登录自己的库并拥有全部 DML 权限；任意角色连别人的库会直接被
+`FATAL: permission denied for database` 拒绝。口令算法 `SCRAM-SHA-256`。
+
+## 连接
+
+```
+# 服务端（B 机本机进程）
+postgresql://svc_word:<口令>@127.0.0.1:5432/svc_word
+
+# 容器内（docker bridge 网段，pg_hba 已放行 172.16.0.0/12）
+postgresql://svc_word:<口令>@172.17.0.1:5432/svc_word
+```
+
+- 口令**只在** `.local/db-credentials.tsv`（已 gitignore），不要写进代码、`.env` 样板、issue 或聊天。
+- `pg_hba.conf`：`local` 走 peer；`127.0.0.1/32` 和 `172.16.0.0/12` 走 `scram-sha-256`。
+- **禁止用 `postgres` 超级用户跑业务服务**——那会让"一服务一角色"的隔离形同虚设。
+
+## 改 DDL 的流程
+
+1. 本地写好变更 SQL，放到 `db/migrations/`，命名 `YYYYMMDDHHMM__<service>__<简短描述>.sql`，
+   例：`202612121030__srs__add_notebook_source_index.sql`
+2. 同一个 PR 里改对应的服务代码
+3. **不要**只改库不同步文件（`CONTRIBUTING.md` 的硬规定）
+4. 每两周 squash 一次：重新 `pg_dump` 覆盖 `baseline/NN-svc_xxx.sql`，把已上线的 migration 删掉，
+   让 baseline 始终等于"新环境跑完就能用"的完整状态
+
+## 重新导出基线
+
+```bash
+# 在 B 机上
+for db in svc_user svc_word svc_srs svc_train svc_read svc_stats; do
+  sudo -u postgres pg_dump --schema-only --no-comments "$db" > "/tmp/$db.sql"
+done
+```
+
+导出文件里的 `\restrict` / `\unrestrict` 两行是 pg_dump 的会话保护 token，
+每次都不一样，**写进仓库前删掉**，否则每次 diff 都是噪音。
+
+## 尚未解决
+
+- `word_inflections.idx_form` 是普通索引，`saw`/`left`/`wound` 这类形式会命中多个词元，
+  而契约 `/words/internal/normalize` 只返回一个——消歧规则待定。
+- 时间列是 `timestamp without time zone`，UTC 约定靠应用层保证，库里不做校验。

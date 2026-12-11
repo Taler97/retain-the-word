@@ -31,3 +31,6 @@ Thumbs.db
 
 # Local data / seeds (keep templates)
 seeds/*.local.*
+
+# Private / local-only docs (never commit)
+/.local/
