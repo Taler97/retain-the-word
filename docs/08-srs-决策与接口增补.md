@@ -144,6 +144,7 @@ new       : 从未复习过
 | 新增响应字段 | `GET /srs/today` → `backlog`, `new_words_effective` | D-4，前端要展示"今天为什么只有 10 个新词" |
 | 新增响应字段 | `POST /srs/review/submit` → `degraded: bool` | D-6，降级时前端可提示"排期稍后更新" |
 | 新增环境变量 | `SRS_FAKE_COMPUTE=true` | 联调开关：不调 train-service，按固定表返回间隔（again 1 / hard 3 / good 7 / easy 15 天）。`degraded=false`、`reason=fake`，S/D 原样回传供前端展示；前端联调不必等 train 服务 |
+| 响应字段统一 | `GET /srs/session/new`、`GET /srs/session/review` → `session_id` | 与请求体 `session_id` 同名（内部列仍叫 `session_uid`）。续学传 `?session_id=` 保持不变 |
 | 实现约束 | 无接口变化 | 复习提交/新词提交的多写（记录 + 状态 + 当日抽词标记 + 会话游标）在**同一事务**内，靠 `db.transaction()` 的 ContextVar 让 repo 层自动复用连接 |
 
 ---

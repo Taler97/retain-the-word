@@ -108,7 +108,7 @@ async def test_invalid_self_eval_is_400_envelope(api):
     r = await api.post(
         "/srs/session/new/submit",
         json={
-            "session_id": session["session_uid"],
+            "session_id": session["session_id"],
             "word_id": data["words"][0]["word_id"],
             "self_eval": "bogus",
         },
@@ -138,7 +138,7 @@ async def test_invalid_rating_is_400(api, env):
     rs = await _open_review_session(api)
     r = await api.post(
         "/srs/session/review/submit",
-        json={"session_id": rs["session_uid"], "word_id": word_id, "rating": "满分", "hint_level": "none"},
+        json={"session_id": rs["session_id"], "word_id": word_id, "rating": "满分", "hint_level": "none"},
     )
     assert r.status_code == 400
     assert r.json()["code"] == 10001
@@ -199,7 +199,7 @@ async def test_new_word_creates_state_due_tomorrow(api, env):
     session = await _open_new_session(api)
     assert session["kind"] == "new" and session["total"] == 20
 
-    res = await _submit_new(api, session["session_uid"], word_id, self_eval="known")
+    res = await _submit_new(api, session["session_id"], word_id, self_eval="known")
     assert res["rating"] == "good"
     assert res["next_index"] == 1
     assert res["done"] is False
@@ -232,11 +232,11 @@ async def test_new_word_creates_state_due_tomorrow(api, env):
 async def test_session_can_resume_with_session_uid(api):
     await _join_and_draw(api)
     first = await _open_new_session(api)
-    again = (await api.get("/srs/session/new", params={"session_id": first["session_uid"]})).json()["data"]
-    assert again["session_uid"] == first["session_uid"]
+    again = (await api.get("/srs/session/new", params={"session_id": first["session_id"]})).json()["data"]
+    assert again["session_id"] == first["session_id"]
     assert again["total"] == first["total"]
     # 拿 new 会话去开 review，必须被拒（会话类型不匹配 = 状态冲突，409）
-    r = await api.get("/srs/session/review", params={"session_id": first["session_uid"]})
+    r = await api.get("/srs/session/review", params={"session_id": first["session_id"]})
     assert r.status_code == 409
 
 
@@ -245,7 +245,7 @@ async def test_review_hint_l2_downgrades_good_to_hard(api, env):
     data = await _join_and_draw(api)
     word_id = data["words"][0]["word_id"]
     session = await _open_new_session(api)
-    await _submit_new(api, session["session_uid"], word_id)
+    await _submit_new(api, session["session_id"], word_id)
 
     fake.states[(7, word_id)].update(
         next_review_at=utcnow() - timedelta(minutes=5),
@@ -258,7 +258,7 @@ async def test_review_hint_l2_downgrades_good_to_hard(api, env):
     rs = await _open_review_session(api)
     assert word_id in [w["word_id"] for w in rs["words"]]
 
-    res = await _submit_review(api, rs["session_uid"], word_id, rating="good", hint_level="l2")
+    res = await _submit_review(api, rs["session_id"], word_id, rating="good", hint_level="l2")
     assert res["rating_input"] == "good"
     assert res["rating"] == "hard"
     assert res["interval_before"] == 1
@@ -274,7 +274,7 @@ async def test_again_resets_streak_and_counts_lapse(api, env):
     data = await _join_and_draw(api)
     word_id = data["words"][0]["word_id"]
     session = await _open_new_session(api)
-    await _submit_new(api, session["session_uid"], word_id)
+    await _submit_new(api, session["session_id"], word_id)
     fake.states[(7, word_id)].update(
         next_review_at=utcnow() - timedelta(minutes=5),
         last_reviewed_at=utcnow() - timedelta(days=2),
@@ -282,7 +282,7 @@ async def test_again_resets_streak_and_counts_lapse(api, env):
         last_result="good",
     )
     rs = await _open_review_session(api)
-    res = await _submit_review(api, rs["session_uid"], word_id, rating="again")
+    res = await _submit_review(api, rs["session_id"], word_id, rating="again")
     assert res["rating"] == "again"
     assert res["interval_after"] == 1
     assert res["lapses"] == 1
@@ -294,7 +294,7 @@ async def test_train_service_down_degrades_without_corrupting_state(api, env):
     data = await _join_and_draw(api)
     word_id = data["words"][0]["word_id"]
     session = await _open_new_session(api)
-    await _submit_new(api, session["session_uid"], word_id)
+    await _submit_new(api, session["session_id"], word_id)
     st = fake.states[(7, word_id)]
     st.update(
         next_review_at=utcnow() - timedelta(minutes=5),
@@ -307,7 +307,7 @@ async def test_train_service_down_degrades_without_corrupting_state(api, env):
 
     fc.degrade = True
     rs = await _open_review_session(api)
-    res = await _submit_review(api, rs["session_uid"], word_id, rating="good")
+    res = await _submit_review(api, rs["session_id"], word_id, rating="good")
 
     assert res["degraded"] is True
     assert res["interval_after"] == res["interval_before"]  # 间隔不变
@@ -323,7 +323,7 @@ async def test_word_outside_session_is_rejected(api):
     session = await _open_new_session(api)
     r = await api.post(
         "/srs/session/new/submit",
-        json={"session_id": session["session_uid"], "word_id": 9999, "self_eval": "known"},
+        json={"session_id": session["session_id"], "word_id": 9999, "self_eval": "known"},
     )
     assert r.json()["code"] == 10002
 
@@ -350,7 +350,7 @@ async def test_skip_marks_draw_word(api, env):
 async def test_streak_counts_today_after_learning(api):
     data = await _join_and_draw(api)
     session = await _open_new_session(api)
-    await _submit_new(api, session["session_uid"], data["words"][0]["word_id"], self_eval="vague")
+    await _submit_new(api, session["session_id"], data["words"][0]["word_id"], self_eval="vague")
     s = (await api.get("/srs/streak")).json()["data"]
     assert s["current"] == 1
     assert s["longest"] == 1
@@ -377,7 +377,7 @@ async def test_internal_batch_states(api):
     data = await _join_and_draw(api)
     word_id = data["words"][0]["word_id"]
     session = await _open_new_session(api)
-    await _submit_new(api, session["session_uid"], word_id)
+    await _submit_new(api, session["session_id"], word_id)
     body = (
         await api.post(
             "/srs/internal/states/batch",
@@ -401,13 +401,13 @@ async def test_internal_export_paginates(api, env):
     data = await _join_and_draw(api)
     word_id = data["words"][0]["word_id"]
     session = await _open_new_session(api)
-    await _submit_new(api, session["session_uid"], word_id)
+    await _submit_new(api, session["session_id"], word_id)
     fake.states[(7, word_id)].update(
         next_review_at=utcnow() - timedelta(minutes=5),
         last_reviewed_at=utcnow() - timedelta(days=3),
     )
     rs = await _open_review_session(api)
-    await _submit_review(api, rs["session_uid"], word_id, rating="good")
+    await _submit_review(api, rs["session_id"], word_id, rating="good")
 
     body = (
         await api.get(

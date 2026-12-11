@@ -93,12 +93,12 @@ def main() -> int:
 
     print("\n4) 新词会话：学 3 个词")
     s = call(args.base, "GET", "/srs/session/new", args.user, args.tz).get("data") or {}
-    check("会话非空", bool(s.get("session_uid")), json.dumps(s, ensure_ascii=False))
+    check("会话非空", bool(s.get("session_id")), json.dumps(s, ensure_ascii=False))
     words = s.get("words", [])[:3]
     for i, w in enumerate(words):
         r = call(
             args.base, "POST", "/srs/session/new/submit", args.user, args.tz,
-            {"session_id": s["session_uid"], "word_id": w["word_id"], "self_eval": "known"},
+            {"session_id": s["session_id"], "word_id": w["word_id"], "self_eval": "known"},
         )
         data = r.get("data") or {}
         check(

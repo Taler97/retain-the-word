@@ -249,11 +249,11 @@ async def open_new_session(user_id: int, *, size: int | None = None, now: dateti
     draw = await draw_today(user_id, now=now)
     word_ids = [w["word_id"] for w in draw["words"]][: size or MAX_SESSION_SIZE]
     if not word_ids:
-        return {"session_uid": None, "kind": "new", "total": 0, "words": [], "expires_at": None}
+        return {"session_id": None, "kind": "new", "total": 0, "words": [], "expires_at": None}
 
     session = await repo.create_session(user_id, "new", word_ids)
     return {
-        "session_uid": session["session_uid"],
+        "session_id": session["session_uid"],
         "kind": "new",
         "total": len(word_ids),
         "cursor": 0,
@@ -271,7 +271,7 @@ async def get_session_view(user_id: int, session_uid: str) -> dict:
     word_ids = list(session["word_ids"] or [])
     cursor = int(session["cursor"])
     return {
-        "session_uid": session["session_uid"],
+        "session_id": session["session_uid"],
         "kind": session["kind"],
         "total": len(word_ids),
         "cursor": cursor,
@@ -394,10 +394,10 @@ async def open_review_session(user_id: int, *, now: datetime | None = None) -> d
     rows = await repo.due_states(user_id, now)
     word_ids = [int(r["word_id"]) for r in rows][:MAX_SESSION_SIZE]
     if not word_ids:
-        return {"session_uid": None, "kind": "review", "total": 0, "words": [], "expires_at": None}
+        return {"session_id": None, "kind": "review", "total": 0, "words": [], "expires_at": None}
     session = await repo.create_session(user_id, "review", word_ids)
     return {
-        "session_uid": session["session_uid"],
+        "session_id": session["session_uid"],
         "kind": "review",
         "total": len(word_ids),
         "cursor": 0,

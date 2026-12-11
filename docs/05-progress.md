@@ -1,4 +1,4 @@
-﻿# 05 · 进度看板
+# 05 · 进度看板
 
 > **唯一事实来源。** 每次 PR 顺手改自己那一行，review 时进度自动同步，不用开会问"你做到哪了"。
 > 最后更新：2026-12-11 21:50 CST（srs / train 骨架落地，单测 175 + 38 通过）｜维护：两人共同
@@ -23,7 +23,7 @@
 | user-service | A | ✅ | ✅ 2 表 | — | ⬜ | ⬜ | ⬜ | A |
 | word-service | B | ✅ | ✅ 4 表 | 🚧 词 6000 / 变形 19098 已入库；关系、例句为 0 | ⬜ | ⬜ | ⬜ | B |
 | srs-service | A | ✅ | ✅ 10 表 | — | 🚧 骨架 + 182 单测通过（含真库集成）（[README](../services/srs-service/README.md)） | ⬜ | ⬜ | A |
-| train-service | A | ✅ | ✅ 3 表 | ✅ `fsrs_params_universal` v1（FSRS-6 / 21 权重） | 🚧 FSRS-6 公式 + compute API，38 单测通过（[README](../services/train-service/README.md)） | ⬜ | ⬜ | A |
+| train-service | A | ✅ | ✅ 3 表 | ✅ `fsrs_params_universal` v1（FSRS-6 / 21 权重） | 🚧 FSRS-6 公式 + compute API + 参数入库（`TRAIN_DATABASE_URL`），41 单测通过（[README](../services/train-service/README.md)） | ⬜ | ⬜ | A |
 | read-service | B | ✅ | ✅ 4 表 | ⛔ `articles` 0 条 | ⬜ | ⬜ | ⬜ | B |
 | stats-service | A | ✅ | ✅ 1 表 | — | ⬜ | ⬜ | ⬜ | A |
 

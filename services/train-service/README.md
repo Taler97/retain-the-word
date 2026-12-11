@@ -35,8 +35,24 @@ FSRS-6 计算与个性化参数。**全系统只有这里实现 FSRS 公式**，
 - `D0(G) = w4 - e^(w5·(G-1)) + 1`，夹在 `[1, 10]`；**但在"遗忘后的 D' 回拉"这一步用的是未夹取的 D0(4) = -4.7723**（不等 `w4+1 = 5.1618`），这是最容易抄错的一处
 - 间隔：`I = round(S')`，clamp 到 `[1, 36500]`；`next_review = today_local + I`（由 srs-service 算）
 
-## 参数存储（当前）
-进程内 + JSON 文件（`TRAIN_PARAMS_PATH`），**P2 数据库持久化尚未接入**——`fsrs_params_universal` / `fsrs_params_user` 表已在 docs/03 定义，等 model-service 起来一起接。
+## 参数存储（两种实现，按 `TRAIN_DATABASE_URL` 切换）
+
+| 模式 | 触发条件 | 行为 |
+|---|---|---|
+| 进程内 | 未设 `TRAIN_DATABASE_URL`（默认） | 权重在内存，重启回默认；测试与本地调试够用 |
+| PostgreSQL | 设了 `TRAIN_DATABASE_URL` | 读 `fsrs_params_universal`（取 `enabled_at DESC` 最新版），个性化读写 `user_fsrs_models`，`is_active=false` 即停用 |
+
+- 接口不变：`GET /train/fsrs/params`、`GET/PUT/DELETE /train/params/{user_id}`、`POST /train/fsrs/compute`。
+- `compute` 仍是纯函数：参数由 store 取好再传进去（docs/07 §1），同输入必同输出。
+- 版本号：通用参数为 `v<version>`；个性化用户为 `u<user_id>`（写库后 `params_version` 会变，srs 侧可直接展示）。
+- 连不上库不阻断启动：`compute` 回退默认权重，日志报错。
+
+```bash
+# 有库时
+TRAIN_DATABASE_URL=postgresql://svc_train:<pwd>@127.0.0.1:5432/svc_train uvicorn app.main:app --port 8005
+# 真库测试（需先执行 db/baseline/04-svc_train.sql + seeds/01_fsrs_params_universal.sql）
+TRAIN_TEST_DATABASE_URL=... pytest -q
+```
 
 ## 跑起来
 
@@ -52,4 +68,5 @@ uvicorn app.main:app --port 8005
 ## 测试现状
 - `tests/test_fsrs_golden.py`：25 例，逐条对 docs/06 §12 的黄金数值（S0/D0/R/成功/遗忘/夹取/护栏）
 - `tests/test_api.py`：13 例，接口契约与个性化参数生命周期
-- 合计 **38 passed**
+- `tests/test_store_db.py`：3 例真实 svc_train（读通用参数 / 写读停用个性化 / 非法权重拒绝），无 `TRAIN_TEST_DATABASE_URL` 则 skip
+- 合计 **41 passed**（有库 41；无库 38 passed / 3 skipped）

@@ -70,7 +70,7 @@ async def test_draw_session_and_state(db, uid):
         assert sess["total"] > 0
         first = sess["words"][0]["word_id"]
 
-        out = await service.submit_new_word(uid, sess["session_uid"], first, "known")
+        out = await service.submit_new_word(uid, sess["session_id"], first, "known")
         assert out["rating"] == "good"
         assert out["next_review_at"].endswith("Z")
 
@@ -98,7 +98,7 @@ async def test_review_path_after_due(db, uid):
         await service.draw_today(uid)
         sess = await service.session_flow(uid, "new")
         word_id = sess["words"][0]["word_id"]
-        await service.submit_new_word(uid, sess["session_uid"], word_id, "vague")
+        await service.submit_new_word(uid, sess["session_id"], word_id, "vague")
 
         # 模拟隔了一天：下次复习时间拨回过去
         await db.execute(
@@ -108,7 +108,7 @@ async def test_review_path_after_due(db, uid):
         rs = await service.session_flow(uid, "review")
         assert rs["total"] >= 1
 
-        out = await service.submit_review(uid, rs["session_uid"], word_id, "good")
+        out = await service.submit_review(uid, rs["session_id"], word_id, "good")
         # 本地没起 train-service，compute 会走降级分支：状态不动、间隔沿用上次、记录照写
         assert out["degraded"] is True
         assert out["interval_after"] == out["interval_before"]

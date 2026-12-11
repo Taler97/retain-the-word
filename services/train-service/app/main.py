@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import os
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime
 
 from fastapi import FastAPI, Request
@@ -20,17 +21,35 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from app import db as dbm
 from app import fsrs
-from app.store import STORE
+from app.store import STORE, get_store
 
 logging.basicConfig(level=os.environ.get("TRAIN_LOG_LEVEL", "INFO").upper())
 log = logging.getLogger("train.main")
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    # 有 TRAIN_DATABASE_URL 才连库；连不上不阻断启动（compute 仍可用默认权重）
+    dsn = os.environ.get("TRAIN_DATABASE_URL", "").strip()
+    if dsn:
+        try:
+            await dbm.init_pool(dsn)
+        except Exception as exc:
+            log.error("svc_train 连接失败，参数回退进程内实现：%s", exc)
+    yield
+    await get_store().close()
+
 
 app = FastAPI(
     title="retain-the-word / train-service",
     description="FSRS-6 计算与个性化参数（唯一实现点，srs-service 只调用不重算）",
     version="0.1.0",
+    lifespan=lifespan,
 )
+
+store = get_store()
 
 ERR_BAD_REQUEST = 10001
 ERR_NOT_FOUND = 40001
@@ -127,8 +146,8 @@ async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
 
 
 @app.get("/healthz")
-def healthz() -> dict:
-    return ok({"status": "ok", "service": "train-service", "personalized_users": STORE.count()})
+async def healthz() -> dict:
+    return ok({"status": "ok", "service": "train-service", "personalized_users": await store.count()})
 
 
 # ---------------------------------------------------------------------------
@@ -137,7 +156,7 @@ def healthz() -> dict:
 
 
 @app.post("/train/fsrs/compute")
-def compute(body: ComputeRequest) -> dict:
+async def compute(body: ComputeRequest) -> dict:
     try:
         user_id = _user_id(body.user_id)
         grade = _grade_of(body.rating)
@@ -149,7 +168,7 @@ def compute(body: ComputeRequest) -> dict:
     if body.stability is not None and body.elapsed_days is None:
         return bad("给了 stability 就必须给 elapsed_days")
 
-    params = STORE.get(user_id)
+    params = await store.get(user_id)
     try:
         result = fsrs.compute(
             stability=body.stability,
@@ -169,14 +188,14 @@ def compute(body: ComputeRequest) -> dict:
             "new_difficulty": round(result.difficulty, 6),
             # 新词首评没有"回忆概率"可言，返回 null 而不是硬编 1.0
             "retrievability": None if body.stability is None else round(result.retrievability, 6),
-            "model_kind": STORE.kind_of(user_id),
-            "params_version": "v1",
+            "model_kind": await store.kind_of(user_id),
+            "params_version": await store.version_of(user_id),
         }
     )
 
 
 @app.post("/train/fsrs/curve")
-def curve(body: CurveRequest) -> dict:
+async def curve(body: CurveRequest) -> dict:
     """一次返回四档结果：前端做"选 easy 会推到几天后"的预演（契约外扩展）。"""
     try:
         user_id = _user_id(body.user_id)
@@ -184,7 +203,7 @@ def curve(body: CurveRequest) -> dict:
     except fsrs.FSRSInputError as exc:
         return bad(str(exc))
 
-    params = STORE.get(user_id)
+    params = await store.get(user_id)
     try:
         table = fsrs.compute_curve(
             stability=body.stability,
@@ -198,7 +217,7 @@ def curve(body: CurveRequest) -> dict:
     _ = grade
     return ok(
         {
-            "model_kind": STORE.kind_of(user_id),
+            "model_kind": await store.kind_of(user_id),
             "by_rating": {
                 str(g): {
                     "next_interval_days": iv.interval,
@@ -218,28 +237,28 @@ def curve(body: CurveRequest) -> dict:
 
 
 @app.get("/train/fsrs/params")
-def universal_params() -> dict:
+async def universal_params() -> dict:
     """契约 §5：取当前通用冷参数。冷启动期 compute 全用它。"""
-    params = STORE.default_params
+    params, version = await store.universal()
     return ok(
         {
             "algorithm": "FSRS-6",
             "weights": [round(w, 6) for w in params.weights],
             "desired_retention": params.desired_retention,
             "maximum_interval": params.maximum_interval,
-            "version": "v1",
+            "version": version,
         }
     )
 
 
 @app.get("/train/params/{user_id}")
-def get_params(user_id: str) -> dict:
+async def get_params(user_id: str) -> dict:
     uid = _user_id(user_id)
-    params = STORE.get(uid)
+    params = await store.get(uid)
     return ok(
         {
             "user_id": uid,
-            "model_kind": STORE.kind_of(uid),
+            "model_kind": await store.kind_of(uid),
             "weights": [round(w, 6) for w in params.weights],
             "desired_retention": params.desired_retention,
             "maximum_interval": params.maximum_interval,
@@ -248,11 +267,11 @@ def get_params(user_id: str) -> dict:
 
 
 @app.put("/train/params/{user_id}")
-def put_params(user_id: str, body: ParamsRequest) -> dict:
+async def put_params(user_id: str, body: ParamsRequest) -> dict:
     """个性化参数覆盖（契约外扩展）：P2 应由 model/switch 触发，这里先给联调留入口。"""
     uid = _user_id(user_id)
     try:
-        row = STORE.put(uid, tuple(body.weights), body.version)
+        row = await store.put(uid, tuple(body.weights), body.version)
     except fsrs.FSRSInputError as exc:
         return bad(str(exc))
     except (TypeError, ValueError) as exc:
@@ -261,9 +280,9 @@ def put_params(user_id: str, body: ParamsRequest) -> dict:
 
 
 @app.delete("/train/params/{user_id}")
-def delete_params(user_id: str) -> dict:
+async def delete_params(user_id: str) -> dict:
     uid = _user_id(user_id)
-    if not STORE.delete(uid):
+    if not await store.delete(uid):
         return JSONResponse(
             status_code=404,
             content={"code": ERR_NOT_FOUND, "message": f"该用户没有个性化参数：{uid}", "data": None},
