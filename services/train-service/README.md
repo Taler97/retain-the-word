@@ -1,36 +1,55 @@
 # train-service
 
-FSRS 参数管理与间隔计算。P0 只是一个**纯计算服务**；训练（P2）是**离线程序 trainer**，跑在 GPU 机，不在本服务进程内。
-架构决策见 [docs/07-fsrs-architecture.md](../../docs/07-fsrs-architecture.md)，公式与黄金用例见 [docs/06-fsrs.md](../../docs/06-fsrs.md)。
+FSRS-6 计算与个性化参数。**全系统只有这里实现 FSRS 公式**，其他服务只调用不重算。
 
 ## 职责
-
-- 提供 `compute`：给定稳定度、难度、间隔、评分，返回新状态与下次间隔（纯函数，无状态）
-- 从 `fsrs_params_universal` / `user_fsrs_models` 读参数，按用户选生效版本（专属 → 通用）
-- 接收离线 trainer 产出的 `model.json`（`POST /internal/models/import`），存为候选
-- 模型启用 / 回退（`POST /fsrs/model/switch`）
-- 数据准备度计算（复习记录数、覆盖词数、跨度、评分多样性）
+- `POST /train/fsrs/compute`：给定当前 `(S, D)`、距上次复习天数、评分（again/hard/good/easy），返回 `(S', D', 下次间隔)`
+- `POST /train/fsrs/curve`：一次返回四档评分各自的去向后（前端预演）
+- `GET /train/fsrs/params`：当前通用冷参数（21 个权重）
+- `PUT/DELETE /train/params/{user_id}`：个性化参数覆盖（P2 由 model/switch 触发）
+- `POST /train/internal/models/import`：离线 trainer 导入候选模型（**只入库不启用**）
 
 ## 不做
-
-- **绝对不能**写学习记录或复习记录（只读 srs 的数据）
-- **不在本服务里跑训练**：训练是分钟级 PyTorch 批处理，B 机内存装不下，会挤垮 compute
-- 不接触词条、不接触文章
-- 不实现"训练"这套计算：本服务只做**导入 + 启用 + 推理**
+- 不直接读写 `learning_states` / `review_records`（唯一写者是 srs-service）
+- 不做 HTTP 之外的调度、不扫队列
+- 不决定"哪些用户该训练"（那是 model-service P2 的事）
 
 ## 接口
+以 [docs/02-api-contract.md](../../docs/02-api-contract.md) §5 为准：
 
-见 [docs/02-api-contract.md](../../docs/02-api-contract.md) 第 5 节。前缀 `/train`。
+```jsonc
+// POST /train/fsrs/compute
+{ "user_id": "u_000007", "word_id": "w_00000042", "rating": "good",
+  "hint_level": "none", "stability": 5.0, "difficulty": 5.0, "elapsed_days": 5 }
+// →
+{ "code": 0, "data": { "next_interval_days": 17, "new_stability": 17.3615,
+  "new_difficulty": 4.9902, "retrievability": 0.9,
+  "model_kind": "universal", "params_version": "v1" } }
+```
 
-## 自有库
+- `stability == null` → 新词首评，走 `S0 = w[rating-1]`，`retrievability` 返回 `null`
+- 给了 `stability` 却漏 `elapsed_days` → 400（防止静默按 0 天算出偏大的 S'）
 
-`svc_train`：`fsrs_params_universal`（P0）、`training_tasks`（P2）、`user_fsrs_models`（P2）。
+## 算法要点（细节见 docs/06）
+- `R(t,S) = (1 + FACTOR·t/S)^DECAY`，`DECAY = -0.1542`，`FACTOR = 0.9^(1/DECAY) - 1 = 0.9803464944`
+- `D0(G) = w4 - e^(w5·(G-1)) + 1`，夹在 `[1, 10]`；**但在"遗忘后的 D' 回拉"这一步用的是未夹取的 D0(4) = -4.7723**（不等 `w4+1 = 5.1618`），这是最容易抄错的一处
+- 间隔：`I = round(S')`，clamp 到 `[1, 36500]`；`next_review = today_local + I`（由 srs-service 算）
 
-**本服务是 `svc_train` 的唯一写者**——trainer 不连库，只能通过 `POST /internal/models/import` 上报。
+## 参数存储（当前）
+进程内 + JSON 文件（`TRAIN_PARAMS_PATH`），**P2 数据库持久化尚未接入**——`fsrs_params_universal` / `fsrs_params_user` 表已在 docs/03 定义，等 model-service 起来一起接。
 
-## P0 交付
+## 跑起来
 
-- 参数**从表读**（[seeds/01](../../seeds/01_fsrs_params_universal.sql) 已灌入 FSRS-6 冷参数），**不要写进代码**
-- `fsrs/params` 返回当前通用参数集
-- `fsrs/compute` 按 06 的公式实现**真实 FSRS-6**（不是"简化逻辑"），并用 06 §9 的黄金用例做单测
-- 不可用时的语义：**srs 降级，不在本地兜底计算**（见 07 §7）
+```bash
+cd services/train-service
+pip install -e ".[dev]"
+pytest -q
+uvicorn app.main:app --port 8005
+```
+
+依赖：`fastapi`、`uvicorn`、`pydantic`。无数据库、无外部调用，是最容易先跑通的一环。
+
+## 测试现状
+- `tests/test_fsrs_golden.py`：25 例，逐条对 docs/06 §12 的黄金数值（S0/D0/R/成功/遗忘/夹取/护栏）
+- `tests/test_api.py`：13 例，接口契约与个性化参数生命周期
+- 合计 **38 passed**

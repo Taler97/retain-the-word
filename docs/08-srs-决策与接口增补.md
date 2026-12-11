@@ -1,0 +1,157 @@
+# 08 · srs-service 决策冻结与接口增补（ADR）
+
+> 状态：**已冻结**，实现按此执行。任何一条要改，改这里 + 同步 `02-接口契约.md`，不要在代码里偷偷改。
+> 作者：srs 线（记单词）｜日期：2026-12-11
+
+本文件解决 `docs/00-总览.md` 里挂着的 B-1/B-2/B-6/B-9/X2 五个阻塞项，并把 PRD 里"看起来能做多种解释"的地方钉死成一种。
+
+---
+
+## D-1 分层口径：采用 PRD 的 50 / 35 / 15
+
+**决策**：`book_words.freq_band` 的定义为**词频累计排名分位**：
+
+| band | 含义 | 占比 |
+|---|---|---|
+| 1 | 高频（排名前 50%） | 50% |
+| 2 | 中频（50%–85%） | 35% |
+| 3 | 低频（85%–100%） | 15% |
+
+**为什么不是库里的三等分**：库里现在是 2000/2000/2000 机械三等分，这只是"还没按词频重排"的中间态，不是设计口径。PRD 冻结的是 5:3:2，且 5:3:2 的语义基础就是词频分位（高频词才是"该先学"的）。
+
+**srs 侧怎么用**：srs **只消费 `freq_band` 字段，不在运行时算分位**。字段口径的修正属于数据线（word 线）的事：重算分位 → `UPDATE book_words SET freq_band=...`，srs 代码零改动。
+
+**兜底**：若某本书 `freq_band` 为 NULL（历史数据），srs 把它当 band 2 参与抽取，并在响应里不体现——不许因为数据脏就少给用户词。
+
+---
+
+## D-2 "次日"的定义：用户本地时区的次日 00:00
+
+**决策**：新词学完 → `next_review_at = 用户本地时区 (今天+1) 的 00:00:00 转 UTC`。
+
+```
+local_today = now.astimezone(tz).date()
+next_local  = datetime.combine(local_today + 1day, time(0,0), tzinfo=tz)
+next_utc    = next_local.astimezone(timezone.utc)
+```
+
+**时区从哪来**：`svc_user.user_settings` **当前没有 timezone 列**（见 `db/baseline/01-svc_user.sql`）。三种做法里选成本最低的：
+
+1. ~~给 user_settings 加 `timezone` 列~~ → 要动 B 人的库，且 DDL 已在基线锁死；
+2. 前端在请求头带 `X-User-TZ: Asia/Shanghai`，srs 用它，缺省回落服务配置；
+3. **（采用）** 服务配置 `SRS_DEFAULT_TZ`（默认 `Asia/Shanghai`），并**优先读请求头 `X-User-TZ`**。
+
+**理由**：不阻塞交付，不碰别人的库；等 user-service 真加了 timezone 列，只需把 `deps.py` 里读请求头换成读设置，一处改动。
+
+**已知偏差**：用户在海外且前端没传 `X-User-TZ` 时，"次日"会按北京时间算，最多差 12 小时。可接受，记为 P2 债务。
+
+---
+
+## D-3 首评（新词自评）也调用 compute，但失败不阻断
+
+**决策**：新词自评时调用 `POST /train/compute`，`stability=null`，只为拿 `S0/D0`。
+
+- **成功**：`learning_states.stability=S0, difficulty=D0`，`next_review_at=次日`（D-2）。
+- **失败/超时**：仍然写 `learning_states`，但 `stability=NULL, difficulty=NULL`，`next_review_at=次日`，`last_result` 正常记，`mastery='learning'`。
+- **次日复习时** `stability IS NULL` 视为"首次学习"，重新拿 S0/D0（用当天复习的 rating）。**代价**：极端情况下首次暴露被重复计一次；**收益**：用户的学习记录一条都不丢，且不会因为 trainer 挂了就写不进 SRS。宁可重算一次，不可丢一次。
+
+`interval_after` 在首评场景记 `0`（当天不算间隔），`model_kind` 记实际调用结果（成功 `universal`，失败也 `universal`）。
+
+---
+
+## D-4 积压降新词量的公式
+
+**决策**：`backlog = 到期且未完成的复习词数`。
+
+```
+if backlog <= 150:   new_words = settings.daily_new_words          # 用户设定，5~50
+else:                new_words = max(5, ceil(settings.daily_new_words * 0.5))
+```
+
+- 阈值 150 来自 PRD「复习积压 >150 时分批」。
+- 下限 5 与新词设置下限一致，避免"积压一多就彻底不给新词"导致老用户天天零新词。
+- 只降当天，不做"欠账累积"——第二天重新算，不搞惩罚性滚雪球。
+
+---
+
+## D-5 某层抽空时的顺延规则
+
+**决策**：某层候选耗尽时，**按剩余各层的可抽池大小比例重分配**，不简单地把缺口全塞给下一层。
+
+```
+allocation = 按 5:3:2 求最大余数分配
+for band in 1,2,3:   alloc[band] = min(desired[band], len(pool[band]))
+shortage = n - sum(alloc)
+while shortage > 0 and 还有余量:
+    extra = 按「各层剩余可抽数」为权重，对 shortage 求最大余数分配
+    alloc[band] += min(extra[band], 余量[band])
+```
+
+**为什么不是"缺的全给下一层"**：那会让 band1 抽空后全部涌进 band3（生僻词），单日生词率骤升，违背 PRD「生词率可控」。按剩余池比例分，至少保证难度结构不变形。
+
+**确定性**：同一 `(pool, n, seed)` 必须产出同一组词。层内用 `random.Random(seed).sample`，不依赖数据库 `ORDER BY random()`（不可测、不可重放）。
+
+---
+
+## D-6 compute 调用的超时与重试
+
+**决策**：`timeout=300ms`，`retries=1`（共 2 次尝试），仍失败走 D-3 / 07 降级表。
+
+- 300ms 的来由：docs/07 给的建议值。单次复习的用户可感知等待上限约 1s，留 2 次尝试 + 网络抖动余量。
+- 重试只对**超时/连接错误**做；`4xx/5xx` 不重试（重试也还是错，白等 300ms）。
+- 降级不抛错、不阻断提交，`review_records.model_kind` 记 `universal`，并打一条 WARN 日志带 `user_id/word_id/elapsed_ms`。
+
+---
+
+## D-7 内部接口 `GET /srs/internal/states/{user_id}` 改为 POST batch
+
+**决策**：新增
+
+```
+POST /srs/internal/states/batch
+Body: { "user_id": 1, "word_ids": [1,2,3] }
+Resp: { "code":0, "data": { "states": [ {word_id, mastery, stability, difficulty, next_review_at, last_result, lapses} ] } }
+```
+
+**为什么**：`read-service` 渲染一篇文章，一页可能命中 200~2000 个词元。用 path 里的 user_id 拉**全量**状态是 O(全部已学词)，且响应里塞不下。batch 按需取，单次上限 2000 个 word_id，超了直接 10001。
+
+**兼容**：旧的 `GET /srs/internal/states/{user_id}` 保留，但**只返回分页 500 条**并带 `deprecated: true`，计划 2026-Q1 摘掉。调用方读到 `deprecated` 应改用 batch。
+
+---
+
+## D-8 掌握度（mastery）只做展示，不参与调度
+
+**决策**：`mastery` 由 srs 按下面的规则写，**任何调度决策都不读它**（调度只看 `next_review_at` 与 FSRS 状态）。
+
+```
+mastered  : consecutive_correct_no_hint >= 3 且 stability >= 30
+familiar  : stability >= 7 或 consecutive_correct_no_hint >= 2
+learning  : 有复习记录，其余情况
+new       : 从未复习过
+```
+
+**为什么**：PRD 明确「FSRS 是唯一调度权威，掌握度只做展示」。这条写进这里，是防止以后有人拿 mastery 去做"跳过复习"的优化。
+
+---
+
+## 接口增补清单（相对 02-契约）
+
+| 变更 | 接口 | 说明 |
+|---|---|---|
+| 新增 | `POST /srs/internal/states/batch` | D-7 |
+| 变更 | `GET /srs/internal/states/{user_id}` | 加 `deprecated: true`，分页 500 |
+| 新增请求头 | `X-User-TZ` | D-2，可选，IANA 时区名 |
+| 新增响应字段 | `GET /srs/today` → `backlog`, `new_words_effective` | D-4，前端要展示"今天为什么只有 10 个新词" |
+| 新增响应字段 | `POST /srs/review/submit` → `degraded: bool` | D-6，降级时前端可提示"排期稍后更新" |
+
+---
+
+## 仍需他人拍板（不阻塞我开工，但会影响联调）
+
+| 编号 | 事项 | 影响 | 我现在的默认 |
+|---|---|---|---|
+| B-4 | `word_relations` / `word_examples` 为空 | 生词率的分词粒度、示例句 | 不影响 srs；read 线的事 |
+| B-6 | `idx_form` 非唯一（saw/left/wound） | 阅读侧词元归一 | 不影响 srs |
+| B-9 | `user_fsrs_models` 缺 `training_task_id`/`algorithm_version` | 个性化模型追溯 | 我出 migration，不擅自执行 |
+| — | 认证方式（JWT 还是 session） | srs 的鉴权依赖 | 先按 HS256 JWT 实现，`sub`=user_id |
+| — | user_settings 是否加 `timezone` | D-2 精确度 | 不加，用请求头 |

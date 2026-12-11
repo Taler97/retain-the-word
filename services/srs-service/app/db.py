@@ -1,0 +1,109 @@
+"""数据库连接池（asyncpg）。
+
+库里的时间列是 `timestamp without time zone`，约定**存的就是 UTC**。
+读写时统一用 naive UTC datetime，转换只在 domain/schedule.py 里做。
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+try:  # 只有真正连库时才需要 asyncpg；纯逻辑测试不该被依赖卡住
+    import asyncpg
+except ModuleNotFoundError:  # pragma: no cover
+    asyncpg = None  # type: ignore[assignment]
+
+from app.config import get_settings
+
+_pool: asyncpg.Pool | None = None
+
+
+async def _init_connection(conn: asyncpg.Connection) -> None:
+    # jsonb 直接以 str 出，避免 asyncpg 自动解析成 list 后再序列化一次
+    await conn.set_type_codec(
+        "jsonb", encoder=_json_encode, decoder=_json_decode, schema="pg_catalog"
+    )
+
+
+def _json_encode(value: Any) -> str:
+    import json
+
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _json_decode(value: str) -> Any:
+    import json
+
+    return json.loads(value)
+
+
+async def init_pool() -> asyncpg.Pool:
+    global _pool
+    if asyncpg is None:
+        raise RuntimeError("缺少 asyncpg 依赖：pip install asyncpg")
+    if _pool is not None:
+        return _pool
+    s = get_settings()
+    _pool = await asyncpg.create_pool(
+        dsn=s.database_url,
+        min_size=s.db_min_size,
+        max_size=s.db_max_size,
+        command_timeout=s.db_command_timeout,
+        init=_init_connection,
+    )
+    return _pool
+
+
+async def close_pool() -> None:
+    global _pool
+    if _pool is not None:
+        await _pool.close()
+        _pool = None
+
+
+def pool() -> asyncpg.Pool:
+    if _pool is None:
+        raise RuntimeError("连接池尚未初始化：应在 app 启动时调用 init_pool()")
+    return _pool
+
+
+async def fetch_all(sql: str, *args: Any) -> list[asyncpg.Record]:
+    async with pool().acquire() as conn:
+        return await conn.fetch(sql, *args)
+
+
+async def fetch_one(sql: str, *args: Any) -> asyncpg.Record | None:
+    async with pool().acquire() as conn:
+        return await conn.fetchrow(sql, *args)
+
+
+async def fetch_val(sql: str, *args: Any) -> Any:
+    async with pool().acquire() as conn:
+        return await conn.fetchval(sql, *args)
+
+
+async def execute(sql: str, *args: Any) -> str:
+    async with pool().acquire() as conn:
+        return await conn.execute(sql, *args)
+
+
+def transaction():
+    """用法：`async with transaction() as conn:`"""
+    return _TxContext()
+
+
+class _TxContext:
+    async def __aenter__(self) -> asyncpg.Connection:
+        self._conn = await pool().acquire()
+        self._tx = self._conn.transaction()
+        await self._tx.start()
+        return self._conn
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        try:
+            if exc_type is None:
+                await self._tx.commit()
+            else:
+                await self._tx.rollback()
+        finally:
+            await pool().release(self._conn)

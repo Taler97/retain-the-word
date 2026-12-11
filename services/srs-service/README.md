@@ -13,21 +13,71 @@
 - 连续天数、今日结算
 
 ## 不做
-- **绝对不能**实现 FSRS 公式，必须调 `train-service.compute`；compute 不可用时**降级**（不推进间隔、次日重试），见 [07](../../docs/07-fsrs-architecture.md) §7
+- **绝对不能**实现 FSRS 公式，必须调 `train-service /train/fsrs/compute`；不可用时**降级**（不推进间隔、次日重试）
 - 不存词条正文（调 word-service 取）
 - 不做文章相关的事
 
 ## 接口
-见 [docs/02-api-contract.md](../../docs/02-api-contract.md) 第 4 节。前缀 `/srs`。
+以 [docs/02-api-contract.md](../../docs/02-api-contract.md) §4 为准，前缀 `/srs`：
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/srs/books?category=` | 词书列表 |
+| GET | `/srs/books/{id}` | 词书详情（含进度） |
+| POST | `/srs/books/{id}/join` | 选词书（幂等，切当前书不丢进度） |
+| GET | `/srs/today` | 今日任务：again / due / new 三段 + 积压告警 |
+| POST | `/srs/draw` | 抽词（同日幂等；`reused=true` 表示命中今日抽词） |
+| POST | `/srs/skip/{word_id}` | 跳过新词（记 `skipped`，当天不再抽到） |
+| GET | `/srs/session/new?session_id=` | 开新词会话 / 断点续学 |
+| POST | `/srs/session/new/submit` | `{session_id, word_id, self_eval}` |
+| GET | `/srs/session/review?session_id=` | 开复习会话 / 断点续学 |
+| POST | `/srs/session/review/submit` | `{session_id, word_id, rating, hint_level}` |
+| GET | `/srs/state/{word_id}` | 单词学习状态 |
+| GET | `/srs/notebook?source=&page=&page_size=` | 生词本（可按来源筛） |
+| POST | `/srs/notebook/add` | 手动加入 |
+| DELETE | `/srs/notebook/{word_id}` | 移出（重复移除 → 404/40003） |
+| GET | `/srs/streak` | 连续天数 |
+| POST | `/srs/internal/states/batch` | 批量查状态（给 read 判生词），>2000 → 10003 |
+| GET | `/srs/internal/states/{user_id}` | 全量分页（deprecated，训练走下面这个） |
+| GET | `/srs/internal/reviews/export` | 复习记录导出（白名单字段，给 train 训练） |
+
+身份：`X-User-Id`（或 `Authorization: Bearer <JWT>`），时区：`X-User-TZ`（IANA 名，缺省 `SRS_DEFAULT_TZ`）。
+
+## 设计决定（与 docs/02、docs/07 对齐）
+- **D-1 ID**：库内主键 bigint，接口直接收发整数字符串（`u_0007` 这类前缀由网关/前端呈现，服务不做装饰）。
+- **D-2 时区**：`X-User-TZ` 进 ContextVar（`app/tzctx.py`），"次日 00:00" 一律按用户本地日算，转 UTC 落库。
+- **D-3 compute 降级**：超时/5xx/坏 payload 一律 `degraded=true`，不推进 S/D、间隔不变、`next_review_at` 顺延次日，`review_records` 照写（训练数据不断）。
+- **D-4 每日抽词幂等**：`daily_draws` 唯一键 `(user_id, draw_date)`，重复调用返回 `reused=true`。
+- **D-5 抽词去重**：已学过 ∪ 已跳过 ∪ 今日已抽，全部排除；候选不足时按 5:3:2 的比例缩放而不是硬凑。
 
 ## 自有库
 `svc_srs`：`books`、`book_words`、`user_books`、`daily_draws`、`daily_draw_words`、`learning_states`、`review_records`、`new_word_records`、`sessions`、`notebook_entries`。详见 [docs/03-db-schema.md](../../docs/03-db-schema.md) 第 3 节。
 
 **核心表**：`learning_states`（每用户每词一行，复习队列扫 `idx_user_next_review`）；`review_records`（训练导出源）。
 
+## 跑起来
+
+```bash
+cd services/srs-service
+python -m venv .venv && . .venv/bin/activate
+pip install -e ".[dev]"
+pytest -q
+uvicorn app.main:app --port 8002
+```
+
+依赖：`fastapi`、`uvicorn`、`pydantic`、`asyncpg`、`httpx`、`tzdata`。`asyncpg` 缺失时进程仍可启动（仅 `/healthz` 可用），所有取数接口会明确报错，不会静默返回空。
+
+## 测试现状
+- `tests/test_fsrs_golden.py`：不测本服务（FSRS 在 train-service）
+- `tests/test_api.py`：17 个 HTTP 端到端用例（fake repo/clients），覆盖抽词配额、幂等、次日到期、提示降档、降级不写脏、断点续学、生词本、内部导出
+- `tests/test_clients.py`：8 个下游客户端用例（重试、5xx 不重试、坏 payload、设置回落）
+- 合计 **175 passed**
+
 ## P0 交付
-- 词书管理、分层抽词
-- 学习 / 复习会话 + 提交
-- 调 train.compute 算间隔
-- 断点续学、生词本、连续天数
-- 内部接口：批量查学习状态（给 read 判定生词）、导出复习记录（给 train）
+- [x] 词书管理、分层抽词
+- [x] 学习 / 复习会话 + 提交
+- [x] 调 train.compute 算间隔（含降级）
+- [x] 断点续学、生词本、连续天数
+- [x] 内部接口：批量查学习状态、导出复习记录
+- [ ] 真实 PostgreSQL 集成测试（等 `SRS_DATABASE_URL` 可用）
+- [ ] 与 word-service 联调（词条正文、释义、发音）
