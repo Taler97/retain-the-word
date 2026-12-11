@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 try:  # 只有真正连库时才需要 asyncpg；纯逻辑测试不该被依赖卡住
@@ -14,6 +15,8 @@ except ModuleNotFoundError:  # pragma: no cover
     asyncpg = None  # type: ignore[assignment]
 
 from app.config import get_settings
+
+log = logging.getLogger("srs.db")
 
 _pool: asyncpg.Pool | None = None
 
@@ -37,21 +40,38 @@ def _json_decode(value: str) -> Any:
     return json.loads(value)
 
 
-async def init_pool() -> asyncpg.Pool:
+async def init_pool() -> asyncpg.Pool | None:
+    """启动时建池。连不上默认**不**把进程打死（便于本地只跑 /healthz）。
+
+    要"连不上就退出"的生产行为，把 `SRS_STRICT_STARTUP=true` 打开即可。
+    """
     global _pool
     if asyncpg is None:
-        raise RuntimeError("缺少 asyncpg 依赖：pip install asyncpg")
+        log.error("缺少 asyncpg 依赖，数据库功能不可用：pip install asyncpg")
+        if get_settings().strict_startup:
+            raise RuntimeError("缺少 asyncpg 依赖：pip install asyncpg")
+        return None
     if _pool is not None:
         return _pool
     s = get_settings()
-    _pool = await asyncpg.create_pool(
-        dsn=s.database_url,
-        min_size=s.db_min_size,
-        max_size=s.db_max_size,
-        command_timeout=s.db_command_timeout,
-        init=_init_connection,
-    )
+    try:
+        _pool = await asyncpg.create_pool(
+            dsn=s.database_url,
+            min_size=s.db_min_size,
+            max_size=s.db_max_size,
+            command_timeout=s.db_command_timeout,
+            init=_init_connection,
+        )
+    except Exception as exc:  # noqa: BLE001 - 启动期任何连接错误都归到这里
+        log.error("数据库连接失败（%s）；如需启动即失败请设 SRS_STRICT_STARTUP=true", exc)
+        if s.strict_startup:
+            raise
+        return None
     return _pool
+
+
+def is_ready() -> bool:
+    return _pool is not None
 
 
 async def close_pool() -> None:

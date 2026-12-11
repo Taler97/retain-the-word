@@ -51,6 +51,7 @@ class Settings:
     db_min_size: int = field(default_factory=lambda: _env_int("SRS_DB_MIN_SIZE", 2))
     db_max_size: int = field(default_factory=lambda: _env_int("SRS_DB_MAX_SIZE", 10))
     db_command_timeout: float = field(default_factory=lambda: _env_float("SRS_DB_COMMAND_TIMEOUT", 5.0))
+    strict_startup: bool = field(default_factory=lambda: _env_bool("SRS_STRICT_STARTUP", False))
 
     # 下游服务
     user_service_url: str = field(default_factory=lambda: _env("SRS_USER_SERVICE_URL", "http://user-service:8001"))

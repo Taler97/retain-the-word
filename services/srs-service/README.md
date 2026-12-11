@@ -65,6 +65,18 @@ pytest -q
 uvicorn app.main:app --port 8002
 ```
 
+**本地联调前先灌一本样例词书**（否则抽词无词可抽）：
+
+```bash
+psql "postgresql://svc_srs:<pwd>@<host>:5432/svc_srs" -f ../../seeds/02_srs_dev_book.sql
+curl -H "X-User-Id: 7" -X POST localhost:8002/srs/books/1/join
+curl -H "X-User-Id: 7" -X POST localhost:8002/srs/draw
+```
+
+`/healthz` 只要进程活着就 200（容器探针不会被数据库故障拖进重启循环）；
+`/readyz` 在连接池未就绪时返回 503。启动时连不上库默认只告警不退出，
+要"连不上就退出"的生产语义，设 `SRS_STRICT_STARTUP=true`。
+
 依赖：`fastapi`、`uvicorn`、`pydantic`、`asyncpg`、`httpx`、`tzdata`。`asyncpg` 缺失时进程仍可启动（仅 `/healthz` 可用），所有取数接口会明确报错，不会静默返回空。
 
 ## 测试现状

@@ -12,7 +12,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import JSONResponse
 
-from app import service
+from app import db, service
 from app.auth import Identity, get_identity
 from app.config import get_settings
 from app.errors import ERR_FORBIDDEN, ERR_INTERNAL, ApiError, ok
@@ -39,7 +39,19 @@ router = APIRouter()
 
 @router.get("/healthz")
 async def healthz() -> dict:
-    return ok({"status": "ok", "service": "srs-service"})
+    """存活探针：进程活着就 200，不因为数据库不可用而被反复重启。"""
+    return ok({"status": "ok", "service": "srs-service", "db": db.is_ready()})
+
+
+@router.get("/readyz")
+async def readyz() -> JSONResponse:
+    """就绪探针：数据库没连上就别把流量导进来。"""
+    if not db.is_ready():
+        return JSONResponse(
+            status_code=503,
+            content={"code": ERR_INTERNAL, "message": "数据库未就绪", "data": None},
+        )
+    return JSONResponse(status_code=200, content=ok({"status": "ready"}))
 
 
 # ---------------------------------------------------------------------------
