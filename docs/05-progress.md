@@ -41,7 +41,7 @@
 
 | 编号 | 阻塞项 | 卡住谁 | 需要谁拍板 | 状态 |
 |---|---|---|---|---|
-| B-1 | **分层口径冲突**：库里 `freq_band` 是 2000/2000/2000 三等分，PRD 定义是前 50% / 50–85% / 85–100%（即 50/35/15） | srs 抽词、word 灌数 | B 线 | ⛔ 未决 |
+| B-1 | **分层口径冲突**：库里 `freq_band` 是 2000/2000/2000 三等分，PRD 定义是前 50% / 50–85% / 85–100%（即 50/35/15） | srs 抽词、word 灌数 | B 线 | ✅ 已按真实词频重切 **3000 / 2100 / 900**（[seeds/02](../seeds/02_word_freq_band.sql)，生成器 [build_word_bands.py](../seeds/build_word_bands.py)）。2026-12-11 在 B 机执行：1952 行改档，重复执行为 0 行变更 |
 | B-2 | 新词首评要不要调 `train.compute`（首评时还没有 stability/interval） | srs submit、train 入参 | A 线 | 🟡 方案已给（[06-fsrs.md](06-fsrs.md) §7）：compute 只算 S0/D0，"次日起"由 srs 入队规则保证 |
 | B-3 | 生词率推荐区间：PRD 4.1 说 2–5% 优先，4.3 分级又说 ≤3% 是"轻松" | read 排序 | 产品 | ⛔ 未决 |
 | B-4 | `word_relations`、`word_examples` 全空，单词详情页 P0 不完整 | word 详情 | B 线 | ⛔ 未决 |
@@ -58,6 +58,7 @@
 | 6 个库 + 6 个服务角色 | ✅ | 一服务一角色一库；跨库连接被 `permission denied for database` 拒绝；口令在 `.local/db-credentials.tsv`（gitignore） |
 | 表结构版本化 | ✅ | [db/baseline/](../db/baseline/) 6 份快照 + 角色创建脚本 |
 | FSRS 冷参数 | ✅ | `svc_train` 以自己角色执行 [seeds/01](../seeds/01_fsrs_params_universal.sql)，重复执行仍为 1 行 |
+| 词表分档 | ✅ | 6000 词按 BNC 真实词频重切 50/35/15（3000/2100/900），[seeds/02](../seeds/02_word_freq_band.sql) 幂等，重复执行为 0 行变更；口径与 [PRD 3.2](00-PRD.md) 一致 |
 | 技术栈（**按服务定**） | 🟡 | 仅 FSRS 两端已定 Python，见 §4.1；其余服务逐个选型，不要求全栈统一 |
 | 训练部署形态 | ⬜ | 计划：离线 trainer 跑 GPU 机，P2 落地；B 机不跑训练（内存不够） |
 | B 机容器 | ⬜ | `docker ps` 为空 |
