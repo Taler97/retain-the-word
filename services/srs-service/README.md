@@ -77,6 +77,23 @@ curl -H "X-User-Id: 7" -X POST localhost:8002/srs/draw
 `/readyz` 在连接池未就绪时返回 503。启动时连不上库默认只告警不退出，
 要"连不上就退出"的生产语义，设 `SRS_STRICT_STARTUP=true`。
 
+## 真库联调（推荐，比 fake 更能抓 SQL 错）
+
+`tests/test_integration_pg.py` 默认 skip，只有给了真库才跑：
+
+```bash
+export SRS_TEST_DATABASE_URL="postgresql://svc_srs:<pwd>@127.0.0.1:5432/svc_srs"
+pytest -q                 # 含 2 条真库用例：学新词落库 / 到期复习走记录
+```
+
+它会用随机 9 位 `user_id` 隔离数据，跑完只删自己的行，不碰种子词库。
+
+**时间列有个关键约定**：库里是 `timestamp without time zone` 存 UTC。
+应用的 `now()` 是 naive UTC，而 PG 的 `now()` 按**会话时区**算，
+所以连接池必须用启动参数 `server_settings={"timezone": "UTC"}` 钉死（`app/db.py`）。
+只在 `init` 钩子里 `SET TIME ZONE` 不够——asyncpg 回池会 `RESET ALL` 抹掉它。
+详见 [docs/08](../../docs/08-srs-决策与接口增补.md) D-8。
+
 依赖：`fastapi`、`uvicorn`、`pydantic`、`asyncpg`、`httpx`、`tzdata`。`asyncpg` 缺失时进程仍可启动（仅 `/healthz` 可用），所有取数接口会明确报错，不会静默返回空。
 
 ## 测试现状

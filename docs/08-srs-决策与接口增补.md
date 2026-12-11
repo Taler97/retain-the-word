@@ -155,3 +155,58 @@ new       : 从未复习过
 | B-9 | `user_fsrs_models` 缺 `training_task_id`/`algorithm_version` | 个性化模型追溯 | 我出 migration，不擅自执行 |
 | — | 认证方式（JWT 还是 session） | srs 的鉴权依赖 | 先按 HS256 JWT 实现，`sub`=user_id |
 | — | user_settings 是否加 `timezone` | D-2 精确度 | 不加，用请求头 |
+
+---
+
+## 本机落地实录（2026-12-11，可复现）
+
+真库跑通之后补的几条，全部是**实现层踩出来的**，不是纸上推演。
+
+### D-8 数据库会话时区必须钉死 UTC
+
+`learning_states.next_review_at` 这类列是 `timestamp without time zone`，约定存 UTC（docs/06 §2）。
+但 PG 的 `now()` / `current_date` 按**会话时区**求值：
+
+- app 用参数写入的是 naive UTC（14:29）；
+- DDL 默认值、触发器 `set_updated_at()`、运维手工 `UPDATE ... = now()` 却按服务器本地时区（Asia/Shanghai）写（22:29）；
+- 两者混在一列里，差 8 小时，复习到期判断会"看起来明明到期了却捞不到"。
+
+**做法**：连接池建连时用启动参数 `server_settings={"timezone": "UTC"}` 钉死。
+**不要只在 `init` 钩子里 `SET TIME ZONE`**——asyncpg 连接回池会 `RESET ALL` 把它抹掉，下一次借到该连接的人又回到本地时区；只有启动参数能扛过重置。
+
+> 同一坑也解释了为什么本地"到期复习"集成测试一开始是红的：测试里 `UPDATE ... now() - interval '1 hour'` 写进去的是本地时间。
+
+### D-9 分页接口一律带 `total`
+
+docs/02 §0.3 要求列表响应含 `total`。实现时漏了两处，已补：
+`GET /srs/internal/reviews/export` 和 `GET /srs/internal/states/{user_id}` 现在都返回 `total`
+（SQL 侧多一条 `count(*)`，同一 where 条件）。
+
+### 本机数据库初始化
+
+| 步骤 | 命令/文件 |
+|---|---|
+| 建角色+库 | `psql -U postgres -f .local/init-local-db.sql`（本机专用，已 gitignore；口令统一 `devpass2026`） |
+| 建表 | `psql -d svc_srs -f db/baseline/03-svc_srs.sql`（同理 01/04） |
+| 灌种子 | `psql -d svc_srs -f seeds/02_srs_dev_book.sql`（150/105/45 词） |
+| 起服务 | `uvicorn app.main:app --port 8003`，`SRS_INSECURE_DEV_AUTH=true` 免 JWT |
+
+注意：`db/baseline/*.sql` 是**一次性快照**（`CREATE FUNCTION` 不带 IF NOT EXISTS），重复执行会报"已存在"；
+重灌要 drop 库重建，或先删函数。多语句别塞进同一条 `psql -c`（会被包进事务块，`DROP DATABASE` 直接报错）。
+
+### 集成测试开关
+
+`tests/test_integration_pg.py` 只有在 `SRS_TEST_DATABASE_URL` 指向真库时才跑，否则整组 skip，
+所以 CI 无库也全绿。本机验证命令：
+
+```powershell
+$env:SRS_TEST_DATABASE_URL = "postgresql://svc_srs:devpass2026@127.0.0.1:5432/svc_srs"
+python -m pytest -q          # 177 passed（含 2 条真库用例）
+```
+
+### 已修实现 bug 备忘
+
+| 位置 | 症状 | 修法 |
+|---|---|---|
+| `repo.create_session` | `($5 \|\| ' hours')::interval` 让 asyncpg 把 int 推断成 text，报 `expected str, got int` | `now() + make_interval(hours => $5)` |
+| `db._init_connection` | 时区只 SET 一次，连接回池被 RESET ALL 抹掉 | 改用 `server_settings={"timezone": "UTC"}` |

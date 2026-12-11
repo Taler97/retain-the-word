@@ -22,6 +22,10 @@ _pool: asyncpg.Pool | None = None
 
 
 async def _init_connection(conn: asyncpg.Connection) -> None:
+    # 全库时间戳约定是"naive UTC"（docs/06 §2）。PG 的 now()/current_date 却按会话时区算，
+    # 库里一旦有 SQL 用 now()（DDL 默认值、触发器、运维手工 UPDATE），就会写进本地时间，
+    # 和 app 写的 UTC 混在一起。所以每条连接钉死 UTC，让两边同一套时钟。
+    await conn.execute("SET TIME ZONE 'UTC'")
     # jsonb 直接以 str 出，避免 asyncpg 自动解析成 list 后再序列化一次
     await conn.set_type_codec(
         "jsonb", encoder=_json_encode, decoder=_json_decode, schema="pg_catalog"
@@ -60,6 +64,9 @@ async def init_pool() -> asyncpg.Pool | None:
             min_size=s.db_min_size,
             max_size=s.db_max_size,
             command_timeout=s.db_command_timeout,
+            # 会话时区必须是启动参数，不能只在 init 里 SET：asyncpg 还连接池时会 RESET ALL，
+            # 连接一旦回池，SET TIME ZONE 就被抹掉，下一个借到它的人又回到本地时区。
+            server_settings={"timezone": "UTC"},
             init=_init_connection,
         )
     except Exception as exc:  # noqa: BLE001 - 启动期任何连接错误都归到这里

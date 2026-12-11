@@ -637,6 +637,7 @@ async def internal_states_page(user_id: int, page: int, page_size: int) -> dict:
         ],
         "page": page,
         "page_size": page_size,
+        "total": await repo.count_states(user_id),
     }
 
 
@@ -653,6 +654,7 @@ async def internal_reviews(
     rows = await repo.review_records_export(
         user_id, _naive_utc(since), _naive_utc(until), page_size, (page - 1) * page_size
     )
+    total = await repo.count_review_records(user_id, _naive_utc(since), _naive_utc(until))
     return {
         "records": [
             {
@@ -669,6 +671,7 @@ async def internal_reviews(
         ],
         "page": page,
         "page_size": page_size,
+        "total": total,
     }
 
 

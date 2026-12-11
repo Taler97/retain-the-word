@@ -1,4 +1,4 @@
-﻿"""内存版 repo / clients：没有 PostgreSQL 时也能把编排逻辑跑一遍。
+"""内存版 repo / clients：没有 PostgreSQL 时也能把编排逻辑跑一遍。
 
 存在的意义：service.py 里的顺序、事务边界、降级分支，只有真正跑过才算数。
 """
@@ -40,7 +40,9 @@ REPO_FUNCTIONS = [
     "notebook_remove",
     "states_batch",
     "states_page",
+    "count_states",
     "review_records_export",
+    "count_review_records",
 ]
 
 
@@ -239,6 +241,20 @@ class FakeRepo:
             and (until is None or r["at"] < until)
         ]
         return rows[offset : offset + limit]
+
+    async def count_review_records(
+        self, user_id: int, since: datetime, until: datetime | None
+    ) -> int:
+        return sum(
+            1
+            for r in self.reviews
+            if r["user_id"] == user_id
+            and r["at"] >= since
+            and (until is None or r["at"] < until)
+        )
+
+    async def count_states(self, user_id: int) -> int:
+        return sum(1 for (u, _) in self.states if u == user_id)
 
     async def states_batch(self, user_id: int, word_ids: list[int]) -> list[dict]:
         return [self.states[(user_id, w)] for w in word_ids if (user_id, w) in self.states]

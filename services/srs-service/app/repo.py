@@ -11,7 +11,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any, Iterable, Sequence
 
-from app.db import execute, fetch_all, fetch_one
+from app.db import execute, fetch_all, fetch_one, fetch_val
 
 
 # ---------------------------------------------------------------------------
@@ -185,6 +185,10 @@ async def states_page(user_id: int, limit: int, offset: int) -> list[Any]:
     )
 
 
+async def count_states(user_id: int) -> int:
+    return int(await fetch_val("SELECT count(*) FROM learning_states WHERE user_id = $1", user_id) or 0)
+
+
 async def due_states(user_id: int, now: datetime) -> list[Any]:
     return await fetch_all(
         """SELECT * FROM learning_states
@@ -303,6 +307,18 @@ async def review_records_export(
     )
 
 
+async def count_review_records(user_id: int, since: datetime, until: datetime | None) -> int:
+    """docs/02 §0.3：列表接口响应必须带 total。"""
+    count = await fetch_val(
+        """SELECT count(*) FROM review_records
+            WHERE user_id = $1
+              AND reviewed_at >= $2
+              AND ($3::timestamptz IS NULL OR reviewed_at <= $3)""",
+        user_id, since, until,
+    )
+    return int(count or 0)
+
+
 # ---------------------------------------------------------------------------
 # 会话
 # ---------------------------------------------------------------------------
@@ -311,7 +327,7 @@ async def review_records_export(
 async def create_session(user_id: int, kind: str, word_ids: Iterable[int], ttl_hours: int = 12) -> Any:
     return await fetch_one(
         """INSERT INTO sessions (session_uid, user_id, kind, word_ids, cursor, expires_at)
-           VALUES ($1, $2, $3, $4::jsonb, 0, now() + ($5 || ' hours')::interval)
+           VALUES ($1, $2, $3, $4::jsonb, 0, now() + make_interval(hours => $5))
              RETURNING *""",
         _new_uid(), user_id, kind, list(word_ids), ttl_hours,
     )

@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -54,10 +55,13 @@ def check(name: str, cond: bool, detail: str = "") -> None:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", default="http://127.0.0.1:8002")
-    ap.add_argument("--user", type=int, default=7)
+    ap.add_argument("--user", type=int, default=0, help="默认按时间戳生成新用户，保证每次跑都是干净状态")
     ap.add_argument("--tz", default="Asia/Shanghai")
     ap.add_argument("--book", type=int, default=1)
     args = ap.parse_args()
+    if not args.user:
+        # 每次跑用一个新用户：抽词/会话/次日排期都从零开始，断言才有意义
+        args.user = 1000 + int(time.time()) % 900000
 
     print(f"目标 {args.base} 用户 u_{args.user:06d} 时区 {args.tz}")
 
@@ -84,6 +88,8 @@ def main() -> int:
     )
     d2 = call(args.base, "POST", "/srs/draw", args.user, args.tz).get("data") or {}
     check("同日重复抽词幂等", d2.get("reused") is True)
+    # 学之前的待学数量：脚本重复跑时它能反映"今天还剩多少没学"，断言用差值更稳
+    before = len((call(args.base, "GET", "/srs/today", args.user, args.tz).get("data") or {}).get("sections", {}).get("new", []))
 
     print("\n4) 新词会话：学 3 个词")
     s = call(args.base, "GET", "/srs/session/new", args.user, args.tz).get("data") or {}
@@ -102,9 +108,10 @@ def main() -> int:
         )
 
     print("\n5) 今日任务与状态")
+    # 用"学之前 vs 学之后"的差值断言，脚本重复跑也成立（draw 会把当天已学的词一并返回）
     t = call(args.base, "GET", "/srs/today", args.user, args.tz).get("data") or {}
     check("今日 due 为空（当天不复习）", t.get("sections", {}).get("due") == [])
-    check("今日 new 少 3 个", len(t.get("sections", {}).get("new", [])) == max(0, len(data.get("words", [])) - 3))
+    check("今日 new 少 3 个", len(t.get("sections", {}).get("new", [])) == before - len(words), f"before={before} learned={len(words)} after={len(t.get('sections', {}).get('new', []))}")
     st = call(args.base, "GET", f"/srs/state/{words[0]['word_id']}", args.user, args.tz) if words else {}
     check("单词状态可查", (st.get("data") or {}).get("mastery") == "learning", json.dumps(st, ensure_ascii=False))
 
