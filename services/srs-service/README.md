@@ -105,8 +105,8 @@ pytest -q                 # 含 2 条真库用例：学新词落库 / 到期复�
 - `tests/test_api.py`：17 个 HTTP 端到端用例（fake repo/clients），覆盖抽词配额、幂等、次日到期、提示降档、降级不写脏、断点续学、生词本、内部导出
 - `tests/test_clients.py`：8 个下游客户端用例（重试、5xx 不重试、坏 payload、设置回落）
 - `tests/test_fake_compute.py`：3 例，验证 `SRS_FAKE_COMPUTE` 开关，以及"开关关着时降级老路径不被破坏"
-- `tests/test_integration_pg.py`：4 例真实 PG（学新词落库 / 到期复习 / 事务回滚 / 事务提交）
-- 合计 **182 passed**（含 4 例真库；无库时 178 passed / 4 skipped）
+- `tests/test_integration_pg.py`：5 例真实 PG（学新词落库 / 到期复习 / 事务回滚 / 事务提交 / 并发抽词只收敛一批）
+- 合计 **183 passed**（含 5 例真库；无库时 178 passed / 5 skipped）
 
 ## P0 交付
 - [x] 词书管理、分层抽词

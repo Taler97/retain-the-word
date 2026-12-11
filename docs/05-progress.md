@@ -22,7 +22,7 @@
 |---|---|---|---|---|---|---|---|---|
 | user-service | A | ✅ | ✅ 2 表 | — | ⬜ | ⬜ | ⬜ | A |
 | word-service | B | ✅ | ✅ 4 表 | 🚧 词 6000 / 变形 19098 已入库；关系、例句为 0 | ⬜ | ⬜ | ⬜ | B |
-| srs-service | A | ✅ | ✅ 10 表 | — | 🚧 骨架 + 182 单测通过（含真库集成）（[README](../services/srs-service/README.md)） | ⬜ | ⬜ | A |
+| srs-service | A | ✅ | ✅ 10 表 | — | 🚧 骨架 + 183 单测通过（含 5 例真库集成）（[README](../services/srs-service/README.md)） | ⬜ | ⬜ | A |
 | train-service | A | ✅ | ✅ 3 表 | ✅ `fsrs_params_universal` v1（FSRS-6 / 21 权重） | 🚧 FSRS-6 公式 + compute API + 参数入库（`TRAIN_DATABASE_URL`），41 单测通过（[README](../services/train-service/README.md)） | ⬜ | ⬜ | A |
 | read-service | B | ✅ | ✅ 4 表 | ⛔ `articles` 0 条 | ⬜ | ⬜ | ⬜ | B |
 | stats-service | A | ✅ | ✅ 1 表 | — | ⬜ | ⬜ | ⬜ | A |
@@ -37,7 +37,7 @@
 | train-service HTTP | `services/train-service/app/main.py` | `POST /train/fsrs/compute`、`GET /train/fsrs/params`、`POST /train/internal/models/import`；13 接口用例 |
 | srs-service 编排 | `services/srs-service/app/` | 抽词 5:3:2、次日到期、提示降档、降级不写脏、断点续学、生词本、内部导出；17 HTTP 用例 + 8 下游用例；复习/新词多写走单事务 |
 | 决策冻结 | [08-srs-决策与接口增补.md](08-srs-决策与接口增补.md) | D-1 分层 50/35/15、D-2 本地次日、D-3 降级不兜底、D-4 幂等、D-5 去重 |
-| 测试 | 两个服务的 `tests/` | srs **182 passed**（含 2 例真实 PG 集成）；train **38 passed** |
+| 测试 | 两个服务的 `tests/` | srs **183 passed**（含 5 例真实 PG 集成）；train **41 passed**（含 3 例真库） |
 
 **未做**：真实 PostgreSQL 集成测试（缺可连口令）、docker 部署、word-service 联调、离线 trainer。
 

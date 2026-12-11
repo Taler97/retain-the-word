@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -165,5 +166,30 @@ async def test_transaction_commits_on_success(db, uid):
             await repo.insert_new_word_record(uid, 2, "vague")
         n = await db.fetch_val("SELECT count(*) FROM new_word_records WHERE user_id = $1", uid)
         assert n == 2
+    finally:
+        await _cleanup(db, uid)
+
+
+async def test_concurrent_draw_is_single_batch(db, uid):
+    """同一天并发抽词：靠「确定性种子 + (user_id,draw_date)/(draw_id,word_id) 唯一约束」收敛成一批。"""
+    from app import service
+
+    try:
+        await service.join_book(uid, 1)
+        results = await asyncio.gather(*[service.draw_today(uid) for _ in range(8)])
+        batches = {tuple(w["word_id"] for w in r["words"]) for r in results}
+        assert len(batches) == 1, f"并发抽词得到 {len(batches)} 种结果，种子或唯一约束失效"
+        batch = next(iter(batches))
+        assert len(batch) > 0
+
+        n_draws = await db.fetch_val("SELECT count(*) FROM daily_draws WHERE user_id = $1", uid)
+        assert n_draws == 1, "同一天只能有一行 daily_draws"
+
+        n_words = await db.fetch_val(
+            "SELECT count(*) FROM daily_draw_words WHERE draw_id ="
+            " (SELECT id FROM daily_draws WHERE user_id = $1)",
+            uid,
+        )
+        assert n_words == len(batch), "daily_draw_words 条数应与返回的词数一致"
     finally:
         await _cleanup(db, uid)
