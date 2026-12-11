@@ -20,6 +20,20 @@ db/
 `baseline` 是 **当前状态的完整快照**，由 `pg_dump --schema-only` 导出，不是手写的。
 `migrations` 是**基线之后**的增量。新环境重建 = 先跑 `00`，再按编号跑 `01`~`06`，最后跑 migrations。
 
+## 种子数据
+
+预置数据（不是表结构）放在仓库根的 [`seeds/`](../seeds/)：
+
+| 文件 | 目标库 | 内容 |
+|---|---|---|
+| [`01_fsrs_params_universal.sql`](../seeds/01_fsrs_params_universal.sql) | svc_train | FSRS-6 通用冷参数，21 个权重，`version = 1` |
+
+原则：
+
+- 每个种子脚本**幂等**，可以反复执行
+- 用对应服务的角色执行（`psql -U svc_train -d svc_train -f ...`），顺便验证权限链路
+- 版本化的配置（如 FSRS 参数）**新增行**而不是覆盖：`version + 1`，靠 `enabled_at` 保留生效历史
+
 ## 现状（2026-12-11 在 B 机实施并验证）
 
 | 库 | 表数 | 角色 | 数据 |

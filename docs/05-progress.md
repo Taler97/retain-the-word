@@ -1,9 +1,11 @@
 # 05 · 进度看板
 
 > **唯一事实来源。** 每次 PR 顺手改自己那一行，review 时进度自动同步，不用开会问"你做到哪了"。
-> 最后更新：2026-12-11 15:40 CST（实测 B 机后填写）｜维护：两人共同
+> 最后更新：2026-12-11 16:20 CST（灌入 FSRS 冷参数后更新）｜维护：两人共同
 
 ## 0. 图例与"完成"的判定标准
+
+`✅ 完成 ｜ 🚧 部分完成 ｜ 🟡 有方案待确认 ｜ ⬜ 未开始 ｜ ⛔ 阻塞`
 
 | 列 | 标 ✅ 的条件 |
 |---|---|
@@ -21,7 +23,7 @@
 | user-service | A | ✅ | ✅ 2 表 | — | ⬜ | ⬜ | ⬜ | A |
 | word-service | B | ✅ | ✅ 4 表 | 🚧 词 6000 / 变形 19098 已入库；关系、例句为 0 | ⬜ | ⬜ | ⬜ | B |
 | srs-service | A | ✅ | ✅ 10 表 | — | ⬜ | ⬜ | ⬜ | A |
-| train-service | A | ✅ | ✅ 3 表 | ⛔ `fsrs_params_universal` 空表 | ⬜ | ⬜ | ⬜ | A |
+| train-service | A | ✅ | ✅ 3 表 | ✅ `fsrs_params_universal` v1（FSRS-6 / 21 权重） | ⬜ | ⬜ | ⬜ | A |
 | read-service | B | ✅ | ✅ 4 表 | ⛔ `articles` 0 条 | ⬜ | ⬜ | ⬜ | B |
 | stats-service | A | ✅ | ✅ 1 表 | — | ⬜ | ⬜ | ⬜ | A |
 
@@ -40,10 +42,10 @@
 | 编号 | 阻塞项 | 卡住谁 | 需要谁拍板 | 状态 |
 |---|---|---|---|---|
 | B-1 | **分层口径冲突**：库里 `freq_band` 是 2000/2000/2000 三等分，PRD 定义是前 50% / 50–85% / 85–100%（即 50/35/15） | srs 抽词、word 灌数 | B 线 | ⛔ 未决 |
-| B-2 | 新词首评要不要调 `train.compute`（首评时还没有 stability/interval） | srs submit、train 入参 | A 线 | ⛔ 未决 |
+| B-2 | 新词首评要不要调 `train.compute`（首评时还没有 stability/interval） | srs submit、train 入参 | A 线 | 🟡 方案已给（[06-fsrs.md](06-fsrs.md) §7）：compute 只算 S0/D0，"次日起"由 srs 入队规则保证 |
 | B-3 | 生词率推荐区间：PRD 4.1 说 2–5% 优先，4.3 分级又说 ≤3% 是"轻松" | read 排序 | 产品 | ⛔ 未决 |
 | B-4 | `word_relations`、`word_examples` 全空，单词详情页 P0 不完整 | word 详情 | B 线 | ⛔ 未决 |
-| B-5 | `fsrs_params_universal` 空，`compute` 无参数可用 | srs 主流程 | A 线 | ⛔ 未决 |
+| B-5 | `fsrs_params_universal` 空，`compute` 无参数可用 | srs 主流程 | A 线 | ✅ 已灌 v1（[seeds/01](../seeds/01_fsrs_params_universal.sql)，FSRS-6 / 21 权重），公式与黄金用例见 [06-fsrs.md](06-fsrs.md) |
 | B-6 | `idx_form` 非唯一，`saw`/`left`/`wound` 会命中多个词元，契约只返回一个 | read 生词率 | B 线 | ⛔ 未决 |
 | B-7 | DDL 无版本管理 | 联调互等 | 双方 | ✅ 已建 [db/baseline/](../db/baseline/)，流程见 [db/README.md](../db/README.md) |
 
@@ -53,6 +55,7 @@
 |---|---|---|
 | 6 个库 + 6 个服务角色 | ✅ | 一服务一角色一库；跨库连接被 `permission denied for database` 拒绝；口令在 `.local/db-credentials.tsv`（gitignore） |
 | 表结构版本化 | ✅ | [db/baseline/](../db/baseline/) 6 份快照 + 角色创建脚本 |
+| FSRS 冷参数 | ✅ | `svc_train` 以自己角色执行 [seeds/01](../seeds/01_fsrs_params_universal.sql)，重复执行仍为 1 行 |
 | B 机容器 | ⬜ | `docker ps` 为空 |
 | 代码部署 | ⬜ | 服务器上无仓库、无构建产物、无 SQL 文件 |
 | 迁移工具 | ⬜ | 当前手写 SQL + 定期 squash，未选 Flyway / Alembic |
