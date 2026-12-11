@@ -58,11 +58,28 @@
 | 6 个库 + 6 个服务角色 | ✅ | 一服务一角色一库；跨库连接被 `permission denied for database` 拒绝；口令在 `.local/db-credentials.tsv`（gitignore） |
 | 表结构版本化 | ✅ | [db/baseline/](../db/baseline/) 6 份快照 + 角色创建脚本 |
 | FSRS 冷参数 | ✅ | `svc_train` 以自己角色执行 [seeds/01](../seeds/01_fsrs_params_universal.sql)，重复执行仍为 1 行 |
-| 技术栈 | ✅ | 已定 **Python**（compute 与 trainer 同语言，FSRS 公式只写一份） |
+| 技术栈（**按服务定**） | 🟡 | 仅 FSRS 两端已定 Python，见 §4.1；其余服务逐个选型，不要求全栈统一 |
 | 训练部署形态 | ⬜ | 计划：离线 trainer 跑 GPU 机，P2 落地；B 机不跑训练（内存不够） |
 | B 机容器 | ⬜ | `docker ps` 为空 |
 | 代码部署 | ⬜ | 服务器上无仓库、无构建产物、无 SQL 文件 |
-| 迁移工具 | ⬜ | 当前手写 SQL + 定期 squash；Python 栈下候选 Alembic，未定 |
+| 迁移工具 | ⬜ | 当前手写 SQL + 定期 squash；随各服务技术栈选（Python→Alembic / Java→Flyway），未定 |
+
+### 4.1 各服务技术栈
+
+**不要求全栈统一。** 跨服务只走 HTTP，语言不一致不影响协作，但字段格式必须严格按 [02-api-contract.md](02-api-contract.md)。
+
+| 服务 | 技术栈 | 状态 |
+|---|---|---|
+| train-service（compute） | Python | ✅ 已定 |
+| trainer（离线，GPU 机） | Python | ✅ 已定 |
+| user-service | — | ⬜ 待定 |
+| word-service | — | ⬜ 待定 |
+| srs-service | — | ⬜ 待定 |
+| read-service | — | ⬜ 待定 |
+| stats-service | — | ⬜ 待定 |
+
+已定的两个是绑在一起的：compute 与 trainer 共享同一份 FSRS 公式（[07](07-fsrs-architecture.md) §1），换语言就意味着公式要写两遍。
+其余服务各自选型，定了一个就在这里填一行。
 
 ## 5. 更新规则
 
