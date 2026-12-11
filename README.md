@@ -36,6 +36,7 @@
 | [docs/04-dev-handbook.md](docs/04-dev-handbook.md) | 后端开发手册（分工、联调顺序、规范） |
 | [docs/05-progress.md](docs/05-progress.md) | **进度看板**：谁做到哪了、交汇接口状态、阻塞项 |
 | [docs/06-fsrs.md](docs/06-fsrs.md) | FSRS 调度规格：参数集、公式、评分映射、黄金用例 |
+| [docs/07-fsrs-architecture.md](docs/07-fsrs-architecture.md) | **FSRS 架构决策**：训练/ compute 分离、单一写者、降级策略 |
 | [db/README.md](db/README.md) | 数据库基线、角色与迁移流程 |
 
 ## 快速开始
