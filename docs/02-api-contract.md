@@ -122,6 +122,31 @@
 | GET | `/internal/states/{user_id}` | 内部：批量取用户对一批词的学习状态（阅读判定生词） |
 | GET | `/internal/reviews/export` | 内部：导出全量复习记录（训练中心训练用） |
 
+#### 4.1 `GET /srs/internal/reviews/export` 参数与字段
+
+训练数据入口，见 [07-fsrs-architecture.md](07-fsrs-architecture.md) §5。
+
+| 参数 | 说明 |
+|---|---|
+| `user_id` | 必填。一次导出一个用户 |
+| `since` / `until` | ISO 8601 UTC，闭区间；缺省 `since` 取该用户首条记录 |
+| `page` / `page_size` | 默认 `1` / `1000`，沿用全局分页约定 |
+
+**导出字段白名单**（不含任何用户画像字段）：
+
+```json
+{
+  "word_id": "w_00000042",
+  "rating": "good",
+  "hint_level": "none",
+  "reviewed_at": "2026-12-15T12:00:00.000Z",
+  "interval_before": 6,
+  "interval_after": 16,
+  "stability_before": 6.2,
+  "stability_after": 16.19
+}
+```
+
 ## 5. train-service（前缀 `/train`）
 
 | 方法 | 路径 | 说明 | 鉴权 | 阶段 |
@@ -129,9 +154,10 @@
 | GET | `/fsrs/params` | 取当前通用冷参数 | 服务间 | P0 |
 | POST | `/fsrs/compute` | 算下次间隔（入参：稳定度、间隔、评分、hint） | 服务间 | P0 |
 | GET | `/fsrs/readiness/{user_id}` | 数据准备度 0–100% + 预计天数 | 服务间 | P1 |
-| POST | `/fsrs/train` | 触发训练（门槛满足时） | 服务间 | P2 |
+| POST | `/fsrs/train` | 触发训练，立即返回 `202 + task_id`（异步） | 服务间 | P2 |
 | GET | `/fsrs/train/status/{user_id}` | 训练进度 / 结果 | 服务间 | P2 |
 | POST | `/fsrs/model/switch` | 启用 / 回退模型 | 服务间 | P2 |
+| POST | `/internal/models/import` | 内部：接收离线 trainer 产出的 `model.json`（只存候选，不启用） | trainer | P2 |
 
 `srs-service` 每次评分后必须调 `compute`；冷启动期 `compute` 用 `svc_train.fsrs_params_universal`
 里的通用参数（**参数是数据，不是代码常量**）。
@@ -167,6 +193,37 @@
 { "next_interval_days": 7, "new_stability": 7.3155, "new_difficulty": 2.1109, "retrievability": 0.9468 }
 ```
 
+### 5.2 `POST /train/internal/models/import` 字段定义
+
+离线 trainer（GPU 机）唯一能碰 `svc_train` 的入口，见 [07-fsrs-architecture.md](07-fsrs-architecture.md) §4、§6。
+
+请求：
+
+```json
+{
+  "user_id": "u_000001",
+  "algorithm": "FSRS-6",
+  "weights": null,
+  "holdout_rmse": 0.2312,
+  "baseline_rmse": 0.2487,
+  "review_count": 431,
+  "word_count": 96,
+  "span_days": 15,
+  "data_until": "2026-12-15T20:00:00.000Z",
+  "git_sha": "9a0f81f",
+  "trained_at": "2026-12-16T02:14:00.000Z"
+}
+```
+
+> `weights` 实际是 21 个浮点数，此处用 `null` 占位以免文档里写出不合法的 JSON。
+
+约束：
+
+- `weights` 必须恰好 **21** 个，且逐项落在 py-fsrs 的 `LOWER/UPPER_BOUNDS` 内，否则 `400 / 10001`
+- 落库**在一个事务里**同时写 `user_fsrs_models`（`is_active = false`）和 `training_tasks`
+- **不启用**。启用只能走 `POST /fsrs/model/switch`
+- `holdout_rmse > baseline_rmse` 时仍允许入库，但 `model/switch` 应拒绝启用
+
 ## 6. read-service（前缀 `/read`）
 
 | 方法 | 路径 | 说明 | 阶段 |
@@ -201,7 +258,8 @@
   srs → user-service 取设置（每日新词量）
   srs → word-service 取卡片内容
   srs → train-service compute  （评分后算下次间隔）
-训练时：train → srs 导出全量复习记录
+  srs 不可用 compute 时：降级，不推进间隔（见 07 §7）
+训练时（离线，GPU 机）：trainer → srs 导出复习记录 → trainer 产出 model.json → train-service 导入
 ```
 
 ### 8.2 阅读主线
@@ -218,7 +276,7 @@
 - user: register, login, `/me`, settings 读写, internal verify
 - word: `/{id}`, internal by-lemma, internal normalize, internal relations, internal batch
 - srs: today, draw, session new/review + submit, state, notebook add/list, internal states, internal reviews export（导出可先空实现）
-- train: fsrs params（硬编码）, fsrs compute（硬编码通用参数）
+- train: fsrs params（从 `fsrs_params_universal` 读，已由 seeds 灌入）, fsrs compute（按 [06](06-fsrs.md) 实现真实公式）
 - read: articles, report, canvas get/put, lookup, new-word-rate
 - stats: today
 

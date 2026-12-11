@@ -1,7 +1,7 @@
 # 05 · 进度看板
 
 > **唯一事实来源。** 每次 PR 顺手改自己那一行，review 时进度自动同步，不用开会问"你做到哪了"。
-> 最后更新：2026-12-11 16:20 CST（灌入 FSRS 冷参数后更新）｜维护：两人共同
+> 最后更新：2026-12-11 17:05 CST（确定训练 / compute 分离架构）｜维护：两人共同
 
 ## 0. 图例与"完成"的判定标准
 
@@ -35,7 +35,7 @@
 |---|---|---|---|---|
 | X1 | srs → word | 取词详情 / 批量简版 | 契约已写 | 无 |
 | X2 | read → srs | 批量查学习状态（判定生词） | 契约写法有歧义：`GET /internal/states/{user_id}` 装不下词表 | 建议改 `POST /srs/internal/states/batch`，body `{user_id, word_ids}` |
-| X3 | train → srs | 导出全量复习记录 | 契约已写，P0 可先空实现 | 时间窗、分页参数未定义 |
+| X3 | trainer → srs | 导出复习记录（P2 训练入口） | ✅ 参数与字段白名单已定义（[02](02-api-contract.md) §4.1） | 无 |
 
 ## 3. 阻塞项
 
@@ -48,6 +48,8 @@
 | B-5 | `fsrs_params_universal` 空，`compute` 无参数可用 | srs 主流程 | A 线 | ✅ 已灌 v1（[seeds/01](../seeds/01_fsrs_params_universal.sql)，FSRS-6 / 21 权重），公式与黄金用例见 [06-fsrs.md](06-fsrs.md) |
 | B-6 | `idx_form` 非唯一，`saw`/`left`/`wound` 会命中多个词元，契约只返回一个 | read 生词率 | B 线 | ⛔ 未决 |
 | B-7 | DDL 无版本管理 | 联调互等 | 双方 | ✅ 已建 [db/baseline/](../db/baseline/)，流程见 [db/README.md](../db/README.md) |
+| B-8 | compute 不可用时 srs 怎么办（原文档要求"本地兜底"，等于公式两份） | srs 主流程 | A 线 | ✅ 定为**降级不兜底**（[07](07-fsrs-architecture.md) §7），04 手册 §4 已同步 |
+| B-9 | `user_fsrs_models` 缺 `training_task_id` / `algorithm_version`，模型与训练任务只能靠时间猜 | P2 模型追溯 | A 线 | ⛔ 需一次 migration |
 
 ## 4. 基础设施
 
@@ -56,9 +58,28 @@
 | 6 个库 + 6 个服务角色 | ✅ | 一服务一角色一库；跨库连接被 `permission denied for database` 拒绝；口令在 `.local/db-credentials.tsv`（gitignore） |
 | 表结构版本化 | ✅ | [db/baseline/](../db/baseline/) 6 份快照 + 角色创建脚本 |
 | FSRS 冷参数 | ✅ | `svc_train` 以自己角色执行 [seeds/01](../seeds/01_fsrs_params_universal.sql)，重复执行仍为 1 行 |
+| 技术栈（**按服务定**） | 🟡 | 仅 FSRS 两端已定 Python，见 §4.1；其余服务逐个选型，不要求全栈统一 |
+| 训练部署形态 | ⬜ | 计划：离线 trainer 跑 GPU 机，P2 落地；B 机不跑训练（内存不够） |
 | B 机容器 | ⬜ | `docker ps` 为空 |
 | 代码部署 | ⬜ | 服务器上无仓库、无构建产物、无 SQL 文件 |
-| 迁移工具 | ⬜ | 当前手写 SQL + 定期 squash，未选 Flyway / Alembic |
+| 迁移工具 | ⬜ | 当前手写 SQL + 定期 squash；随各服务技术栈选（Python→Alembic / Java→Flyway），未定 |
+
+### 4.1 各服务技术栈
+
+**不要求全栈统一。** 跨服务只走 HTTP，语言不一致不影响协作，但字段格式必须严格按 [02-api-contract.md](02-api-contract.md)。
+
+| 服务 | 技术栈 | 状态 |
+|---|---|---|
+| train-service（compute） | Python | ✅ 已定 |
+| trainer（离线，GPU 机） | Python | ✅ 已定 |
+| user-service | — | ⬜ 待定 |
+| word-service | — | ⬜ 待定 |
+| srs-service | — | ⬜ 待定 |
+| read-service | — | ⬜ 待定 |
+| stats-service | — | ⬜ 待定 |
+
+已定的两个是绑在一起的：compute 与 trainer 共享同一份 FSRS 公式（[07](07-fsrs-architecture.md) §1），换语言就意味着公式要写两遍。
+其余服务各自选型，定了一个就在这里填一行。
 
 ## 5. 更新规则
 

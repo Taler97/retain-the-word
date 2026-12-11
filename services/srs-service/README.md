@@ -13,7 +13,7 @@
 - 连续天数、今日结算
 
 ## 不做
-- **绝对不能**硬编码 FSRS 间隔，必须调 `train-service.compute`
+- **绝对不能**实现 FSRS 公式，必须调 `train-service.compute`；compute 不可用时**降级**（不推进间隔、次日重试），见 [07](../../docs/07-fsrs-architecture.md) §7
 - 不存词条正文（调 word-service 取）
 - 不做文章相关的事
 

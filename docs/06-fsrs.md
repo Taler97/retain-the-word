@@ -9,6 +9,8 @@
 - `train-service` 只做 **FSRS 数学**：给定旧状态 + 评分，返回新状态与间隔。
 - **入队规则归 `srs-service`**：包括「首评当天不进队列、次日起才复习」这条产品决策。
 - 两端都不得各自拍一套公式；本文与 `seeds/` 是唯一事实来源。
+- 训练是**离线批处理**（GPU 机），compute 是常驻服务（B 机），两者都 Python、共享同一份公式。
+  部署形态与「参数只有一个写者」的规则见 [07-fsrs-architecture.md](07-fsrs-architecture.md)。
 
 ## 2. 参数集
 
@@ -162,12 +164,14 @@ I = clamp(I, 1, maximum_interval)
 
 - 首次学习时 `next_interval_days` 也照算返回，但 srs 按第 7 节忽略它。
 - 参数不存在（表空）→ `500 / 90001`，**不要**用硬编码兜底悄悄算。
-- `train` 整体不可用 → srs 用 **配置下发**的同一套权重本地算（`04-dev-handbook` 的兜底要求）。权重走配置，不许写进 srs 代码，否则「srs 禁止硬编码间隔算法」的红线就破了。
+- `compute` 整体不可用 → **srs 降级，不在本地算**：不推进间隔、`next_review_at` 顺延到次日、
+  `review_records` 照写但 `interval_after = interval_before` 且 `model_kind = universal`。
+  详见 [07](07-fsrs-architecture.md) §7。
 
 ## 9. 黄金用例（契约测试基线）
 
 下面是按第 5 节公式算出的参考值，`desired_retention = 0.9`、`enable_fuzzing = false`。
-Java 实现与测试必须逐项对上（`S`、`D`、`I` 保留 4 位小数比对）。
+compute 与 trainer 两侧的实现及测试都必须逐项对上（`S`、`D`、`I` 保留 4 位小数比对）。
 
 **首评**
 
