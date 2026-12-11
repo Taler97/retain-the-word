@@ -59,7 +59,7 @@
 ### 5.2 数据库
 - 6 个库，绝不跨库
 - DDL 变更走 migration，禁止手改
-- 详见 [docs/03-db-schema.md](docs/03-db-schema.md)
+- 详见 [03-db-schema.md](03-db-schema.md)，实际基线见 [../db/README.md](../db/README.md)
 
 ### 5.3 测试
 - 交汇接口必须有契约测试（请求/响应样例固定）

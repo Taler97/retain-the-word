@@ -70,7 +70,7 @@
 
 ## 6. 跨服务公共数据结构
 
-详见 [docs/02-api-contract.md](docs/02-api-contract.md) 第 1 节。三个跨服务复用的 JSON 形状：
+详见 [02-api-contract.md](02-api-contract.md) 第 1 节。三个跨服务复用的 JSON 形状：
 
 - `WordRef`：词的简版引用（id、拼写、音标、简释、掌握状态）
 - `LearningState`：用户对某词的学习状态（未学/学习中/熟悉/已掌握、连续无提示答对次数、下次复习时间）
