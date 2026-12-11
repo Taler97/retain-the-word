@@ -184,8 +184,11 @@
 
 ## 4. svc_train（训练中心库）
 
-### 4.1 fsrs_params_universal（P0，硬编码一套通用参数）
-单行配置表：`param_set json`（FSRS 权重数组）、`version`、`enabled_at`。
+### 4.1 fsrs_params_universal（P0，预置一套通用参数）
+配置表：`param_set jsonb`（FSRS 权重数组 + desired_retention 等，见 [seeds/01](../seeds/01_fsrs_params_universal.sql)）、`version`、`enabled_at`。
+
+**参数是数据，不是代码常量**。换参数集 = 插入 `version + 1` 的新行，不覆盖旧行；`enabled_at` 即生效时间。
+权威源与写者规则见 [07-fsrs-architecture.md](07-fsrs-architecture.md) §4。
 
 ### 4.2 training_tasks（P2）
 | 列 | 类型 | 说明 |
@@ -208,6 +211,9 @@
 | is_active | bool | 是否启用 |
 | trained_at | timestamp | |
 | created_at / updated_at | timestamp | |
+
+> **已知缺口（B-9）**：缺 `training_task_id` 和 `algorithm_version`。当前只能靠 `trained_at` 与 `training_tasks` 的时间近似匹配，无法精确回答"这版模型来自哪次训练"。
+> 补列需要一次 migration，见 [db/README.md](../db/README.md)。
 
 ---
 

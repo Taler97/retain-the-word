@@ -6,7 +6,7 @@
 
 | 工程师 | 服务主线 | 说明 |
 |---|---|---|
-| A | user-service、srs-service、train-service、stats-service | 主流程：先让每天学习复习跑起来，后期接训练和统计 |
+| A | user-service、srs-service、train-service、stats-service（含离线 trainer） | 主流程：先让每天学习复习跑起来，后期接训练和统计 |
 | B | word-service、read-service | 内容与阅读：先灌词条和文章，再做画布标注和生词率 |
 
 两条线交汇在 3 个接口，**开工前先定好入参出参**：
@@ -21,7 +21,7 @@
    ↓  B 完成，对外接口可 mock 返回
 第 2 步：user-service 起（注册登录 + 鉴权）
    ↓  A 完成
-第 3 步：train-service 起（P0 只需硬编码冷参数 + compute）
+第 3 步：train-service 起（P0：参数从 seeds 灌入 + compute 按 06 实现真实公式）
    ↓  A 完成
 第 4 步：srs-service 起（调 word 取词、调 train 算间隔）—— 主流程打通
    ↓  A 完成
@@ -36,7 +36,8 @@
 
 ### A 线
 **user-service**：注册、登录、token 签发与验签、settings 读写、internal verify 接口。
-**train-service（P0）**：硬编码一套 FSRS 通用参数；`compute` 接口能根据评分返回间隔（P0 用简化逻辑即可，P2 再上真模型）；`fsrs/params` 接口返回参数集。
+**train-service（P0）**：参数从 `fsrs_params_universal` 读（由 [seeds/01](../seeds/01_fsrs_params_universal.sql) 灌入，**不要写进代码**）；`compute` 按 [06-fsrs.md](06-fsrs.md) 实现真实 FSRS-6 公式（不是简化逻辑），并用其中的黄金用例做单测；`fsrs/params` 返回参数集。
+训练（P2）是**离线程序 trainer**，跑在 GPU 机，不在本服务进程内——见 [07-fsrs-architecture.md](07-fsrs-architecture.md)。
 **srs-service**：词书管理、分层随机抽词（5:3:2、跨天去重、层抽空顺延）、学习会话、复习会话、三态→评分映射、调 train 算间隔、断点续学、生词本、连续天数、今日任务编排（昨日未通过→今日到期→今日新词）。
 **stats-service**：今日概览、长期曲线、负荷预测（可实时查 srs，不一定存快照）。
 
@@ -48,7 +49,7 @@
 
 1. 新用户注册 → 选词书 → 抽 20 个新词 → 学完 → 次日看到复习队列 → 评分后下次间隔由 train 算出
 2. 打开一篇文章 → 看到生词率报告 → 画布上高亮/便签 → 划词查词 → 加入生词本 → 生词出现在次日复习队列
-3. 两条线独立部署，任一服务挂掉不影响其他服务（word 挂了 srs 仍能复习已缓存的词；train 挂了 srs 用默认参数兜底）
+3. 两条线独立部署，任一服务挂掉不影响其他服务（word 挂了 srs 仍能复习已缓存的词；compute 挂了 srs **降级**——不推进间隔、次日重试，并如实记录 `model_kind`，见 [07](07-fsrs-architecture.md) §7）
 
 ## 5. 工程规范
 
@@ -67,7 +68,8 @@
 - read 生词率计算必须有单测（含词元去重边界）
 
 ### 5.4 禁止事项
-- 禁止 srs 硬编码间隔算法
+- 禁止 srs 实现任何 FSRS 公式（不可用时降级，不做本地兜底）
+- 禁止 trainer 直连数据库；参数只能经 `train-service` 落库
 - 禁止服务间直连对方数据库
 - 禁止用字符串传数值、传布尔
 - 禁止对外暴露 bigint 自增 ID
