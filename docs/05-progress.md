@@ -1,7 +1,7 @@
 # 05 · 进度看板
 
 > **唯一事实来源。** 每次 PR 顺手改自己那一行，review 时进度自动同步，不用开会问"你做到哪了"。
-> 最后更新：2026-12-11 17:05 CST（确定训练 / compute 分离架构）｜维护：两人共同
+> 最后更新：2026-12-11 21:50 CST（srs / train 骨架落地，单测 175 + 38 通过）｜维护：两人共同
 
 ## 0. 图例与"完成"的判定标准
 
@@ -22,12 +22,24 @@
 |---|---|---|---|---|---|---|---|---|
 | user-service | A | ✅ | ✅ 2 表 | — | ⬜ | ⬜ | ⬜ | A |
 | word-service | B | ✅ | ✅ 4 表 | 🚧 词 6000 / 变形 19098 已入库；关系、例句为 0 | ⬜ | ⬜ | ⬜ | B |
-| srs-service | A | ✅ | ✅ 10 表 | — | ⬜ | ⬜ | ⬜ | A |
-| train-service | A | ✅ | ✅ 3 表 | ✅ `fsrs_params_universal` v1（FSRS-6 / 21 权重） | ⬜ | ⬜ | ⬜ | A |
+| srs-service | A | ✅ | ✅ 10 表 | — | 🚧 接口已冻结（docs/09）+ 187 单测通过（含 7 例真库集成）（[README](../services/srs-service/README.md)） | ⬜ | ⬜ | A |
+| train-service | A | ✅ | ✅ 3 表 | ✅ `fsrs_params_universal` v1（FSRS-6 / 21 权重） | 🚧 FSRS-6 公式 + compute API + 参数入库（`TRAIN_DATABASE_URL`），41 单测通过（[README](../services/train-service/README.md)） | ⬜ | ⬜ | A |
 | read-service | B | ✅ | ✅ 4 表 | ⛔ `articles` 0 条 | ⬜ | ⬜ | ⬜ | B |
 | stats-service | A | ✅ | ✅ 1 表 | — | ⬜ | ⬜ | ⬜ | A |
 
 > 负责人按 [04-dev-handbook.md](04-dev-handbook.md) 第 1 节填的 A/B 代号，**请两位确认后替换成名字**。
+
+### 1.1 本轮已落盘（2026-12-11，srs 线）
+
+| 交付物 | 位置 | 证据 |
+|---|---|---|
+| FSRS-6 公式（唯一实现点） | `services/train-service/app/fsrs.py` | 25 个黄金用例，逐条对 [06](06-fsrs.md) §12 |
+| train-service HTTP | `services/train-service/app/main.py` | `POST /train/fsrs/compute`、`GET /train/fsrs/params`、`POST /train/internal/models/import`；13 接口用例 |
+| srs-service 编排 | `services/srs-service/app/` | 抽词 5:3:2、次日到期、提示降档、降级不写脏、断点续学、生词本、内部导出；17 HTTP 用例 + 8 下游用例；复习/新词多写走单事务 |
+| 决策冻结 | [08-srs-决策与接口增补.md](08-srs-决策与接口增补.md) | D-1 分层 50/35/15、D-2 本地次日、D-3 降级不兜底、D-4 幂等、D-5 去重 |
+| 测试 | 两个服务的 `tests/` | srs **187 passed**（含 7 例真实 PG 集成）；train **41 passed**（含 3 例真库） |
+
+**未做**：真实 PostgreSQL 集成测试（缺可连口令）、docker 部署、word-service 联调、离线 trainer。
 
 ## 2. 交汇接口（改动必须双方确认）
 
@@ -75,7 +87,7 @@
 | trainer（离线，GPU 机） | Python | ✅ 已定 |
 | user-service | — | ⬜ 待定 |
 | word-service | — | ⬜ 待定 |
-| srs-service | — | ⬜ 待定 |
+| srs-service | Python（FastAPI + asyncpg） | ✅ 已定（按 08 的 D-2/D-3 落地） |
 | read-service | — | ⬜ 待定 |
 | stats-service | — | ⬜ 待定 |
 
