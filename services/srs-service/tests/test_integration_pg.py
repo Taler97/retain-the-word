@@ -193,3 +193,26 @@ async def test_concurrent_draw_is_single_batch(db, uid):
         assert n_words == len(batch), "daily_draw_words 条数应与返回的词数一致"
     finally:
         await _cleanup(db, uid)
+
+
+async def test_activity_dates_runs(db, uid):
+    """回归：activity_dates 曾把 int 直接拼进 ($2 || ' days')，asyncpg 报 expected str, got int。"""
+    from app import repo
+
+    try:
+        assert await repo.activity_dates(uid, days=400) == []
+    finally:
+        await _cleanup(db, uid)
+
+
+async def test_streak_view_with_real_rows(db, uid):
+    """回归：/srs/streak 曾 500（now() 是 timestamptz，与 naive 列比较偏 8 小时 + 参数类型错）。"""
+    from app import repo, service
+
+    try:
+        await repo.insert_new_word_record(uid, 1, "known")
+        view = await service.streak_view(uid)
+        assert view["current"] >= 1
+        assert view["active_today"] is True
+    finally:
+        await _cleanup(db, uid)

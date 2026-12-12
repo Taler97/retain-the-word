@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Iterable, Sequence
 
 from app.db import execute, fetch_all, fetch_one, fetch_val
@@ -301,13 +301,14 @@ async def insert_review_record(
 
 async def activity_dates(user_id: int, days: int = 400) -> list[datetime]:
     """打过卡的时刻（新词提交 + 复习提交），用于算 streak。"""
+    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=days)
     rows = await fetch_all(
         """SELECT created_at AS ts FROM new_word_records
-            WHERE user_id = $1 AND created_at >= now() - ($2 || ' days')::interval
+            WHERE user_id = $1 AND created_at >= $2
            UNION ALL
            SELECT reviewed_at AS ts FROM review_records
-            WHERE user_id = $1 AND reviewed_at >= now() - ($2 || ' days')::interval""",
-        user_id, days,
+            WHERE user_id = $1 AND reviewed_at >= $2""",
+        user_id, cutoff,
     )
     return [r["ts"] for r in rows]
 

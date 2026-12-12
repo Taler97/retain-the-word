@@ -224,3 +224,10 @@ python -m pytest -q          # 177 passed（含 2 条真库用例）
 |---|---|---|
 | `repo.create_session` | `($5 \|\| ' hours')::interval` 让 asyncpg 把 int 推断成 text，报 `expected str, got int` | `now() + make_interval(hours => $5)` |
 | `db._init_connection` | 时区只 SET 一次，连接回池被 RESET ALL 抹掉 | 改用 `server_settings={"timezone": "UTC"}` |
+| `repo.activity_dates` | 同款 `($2 \|\| ' days')::interval`，且 `now()` 是 timestamptz 与 naive 列比较差 8 小时 → `/srs/streak` 500 | 直接用 Python 算 UTC 截止时间传 `$2`（naive datetime） |
+
+### 接口冻结（v1，2026-12-12）
+
+- 前端可直接照抄的字段文档：**`docs/09-前端接口冻结清单.md`**（全部示例来自真实调用）。
+- 机器可读快照：`docs/api/srs-service.openapi.json`、`docs/api/train-service.openapi.json`，更新命令 `python scripts/dump_openapi.py`。
+- 冻结规矩：改路径/字段 → 先改 `docs/02` + 本文件 → bump 版本 → 同步 `docs/09` 与快照；B 线接口（word/user/read）也必须按同样包络与 ID 前缀出 openapi 后再联调。
