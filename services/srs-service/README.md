@@ -17,6 +17,109 @@
 - 不存词条正文（调 word-service 取）
 - 不做文章相关的事
 
+## 目录索引（谁管什么）
+
+| 路径 | 职责 | 备注 |
+|---|---|---|
+| `app/main.py` | 应用入口 | lifespan 建/关连接池；异常统一成 `{code,message,data}`；`/healthz` 永远 200、`/readyz` 池未就绪 503 |
+| `app/api.py` | HTTP 路由 + 入参校验 | 只做：鉴权 → pydantic 校验 → 调 service → 返回，不写业务规则 |
+| `app/schemas.py` | 请求模型 | `Literal` 枚举（self_eval / rating / hint_level / source），非法值统一 10001 |
+| `app/auth.py` | 身份解析 | `X-User-Id` 优先，否则 `Authorization: Bearer`；开发态不验签（`SRS_INSECURE_DEV_AUTH`） |
+| `app/service.py` | 业务编排（核心） | 今日概览、抽词、会话开/交、生词本、打卡、内部批量与导出；事务边界也在这里 |
+| `app/repo.py` | SQL 访问层 | 一函数一 SQL、全参数化；写函数接受可选 `conn`（事务覆盖） |
+| `app/clients.py` | 下游调用 | train `compute`（超时/重试/降级/`SRS_FAKE_COMPUTE`）、user `settings` |
+| `app/domain/draw.py` | 抽词纯函数 | 5:3:2、`sha256(user,date,book)` 确定性种子、候选去重、比例缩放 |
+| `app/domain/ordering.py` | 今日编排纯函数 | again → due → new；积压 >150 分批、新词量减半 |
+| `app/domain/mapping.py` | 评分映射纯函数 | 自评三态→四档；提示 L2/L3 降档（good→hard、L3 或重复→again）、清连续正确计数 |
+| `app/domain/schedule.py` | 时间纯函数 | 下次复习 = 用户本地“次日 00:00” → UTC；`retrievability` 兜底 |
+| `app/domain/streak.py` | 连续天数纯函数 | 按用户本地日算，时区切换不崩 |
+| `app/tzctx.py` | 请求上下文时区 | `ContextVar`；`tz_offset` 兼容 IANA 名与 `UTC+08:00` |
+| `app/db.py` | 连接池与事务 | asyncpg 可选依赖；`server_settings={"timezone":"UTC"}`；`transaction()` 用 ContextVar 覆盖，repo 复用同一连接 |
+| `app/config.py` | 配置 | 纯 `os.environ` + frozen dataclass（不依赖 pydantic-settings） |
+| `app/errors.py` | 错误码 | `ApiError(code,message,status)` + 常量表 |
+| `tests/conftest.py` | 测试夹具 | 先设环境变量再 import app（时区/假鉴权/日志级别） |
+| `tests/fakes.py` | 内存假实现 | `FakeRepo`（有状态的 dict 存储）+ `FakeClients`（固定间隔表） |
+| `tests/test_api.py` | HTTP 端到端 17 例 | 走 fake repo/clients，不连库 |
+| `tests/test_draw.py` / `test_ordering.py` / `test_mapping.py` / `test_schedule.py` / `test_streak.py` | 纯函数单测 | 规则回归的主体 |
+| `tests/test_clients.py` | 下游客户端 8 例 | 重试、5xx 不重试、坏 payload、设置回落 |
+| `tests/test_fake_compute.py` | 联调开关 3 例 | `SRS_FAKE_COMPUTE` 与“关闭时不破坏降级老路径” |
+| `tests/test_integration_pg.py` | 真库集成 5 例 | 随机 `user_id` 隔离，结束只删自己的行 |
+
+## 数据流
+
+```mermaid
+flowchart TB
+    subgraph 外部
+        FE[前端 / 小程序]
+        TR[train-service]
+        US[user-service]
+    end
+    subgraph srs-service
+        API[app/api.py<br/>路由·鉴权·校验]
+        SVC[app/service.py<br/>业务编排·事务边界]
+        DOM[app/domain/*<br/>纯函数规则]
+        REPO[app/repo.py<br/>参数化 SQL]
+        CLI[app/clients.py<br/>compute / settings]
+    end
+    DB[(PostgreSQL<br/>svc_srs)]
+    FE -->|X-User-Id, X-User-TZ| API
+    API --> SVC
+    SVC --> DOM
+    SVC --> REPO
+    SVC --> CLI
+    CLI -->|POST /train/fsrs/compute| TR
+    CLI -->|GET 用户设置| US
+    REPO --> DB
+```
+
+## 调用链（关键路径）
+
+**复习提交**（最重的一条，串了时区、下游、事务）：
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant FE as 前端
+    participant API as api.submit_review
+    participant SVC as service.submit_review
+    participant CLI as clients→train
+    participant RPO as repo
+    participant DB as PostgreSQL
+
+    FE->>API: POST /srs/session/review/submit
+    API->>API: pydantic 校验 + 解析 user_id
+    API->>SVC: submit_review(user_id, session_id, word_id, rating, hint_level, now)
+    SVC->>RPO: 读会话 / 读 learning_states / 查 draw_id
+    SVC->>CLI: compute(elapsed_days, rating, hint_level, S, D)
+    alt train 正常
+        CLI-->>SVC: S', D', next_interval_days
+    else 超时 / 5xx / 坏 payload
+        CLI-->>SVC: degraded=True + reason
+        Note over SVC: 不推进 S/D；间隔不变；next_review=次日；记录照写
+    end
+    SVC->>RPO: 事务：INSERT review_records + UPSERT learning_states + 推进 cursor
+    RPO->>DB: 一个事务落库
+    SVC-->>API: 呈现数据
+    API-->>FE: code 0 + data
+```
+
+**今日概览**：`GET /srs/today` → `service.today` → `repo` 拉 again/due 计数、状态、打卡日、今日抽词 → `domain/ordering.build_today`（本地日）→ 若默认池为空则按 5:3:2 预生成候选 → 返回。
+
+**学新词提交**：`POST /srs/session/new/submit` → 自评三态 → `domain/mapping` 映射四档 → `clients.compute`（同样可降级）→ `repo` 同事务写 `new_word_records` + `learning_states`（`mastery=learning`，`next_review_at=次日 00:00`）。
+
+## 实现策略
+
+- **三层切分**：`api`（HTTP 语义）→ `service`（规则 + 事务）→ `domain`（纯函数，可脱离数据库单测）+ `repo`（SQL）。`domain/` 不 import asyncpg，规则改动只改纯函数。
+- **单一写入者**：`learning_states` / `review_records` 只有本服务写；train-service 只算不写（docs/07 §1）。
+- **计算不可靠时的语义（D-3）**：降级 = 不推进 S/D、间隔不变、`next_review_at` 顺延次日、`review_records` 照写（`model_kind` 标 universal）——训练数据不断，学习进度不前。
+- **事务覆盖而非全局连接**：`db.transaction()` 把连接塞进 ContextVar，repo 内 `transaction() or pool.acquire()` 自动加入；复习/新词/加生词本各自是**一个**事务，不会出现“记录写了状态没更”。
+- **幂等**：抽词靠 `(user_id, draw_date)` 唯一键（同日重复 → `reused=true`）；选词书用 upsert；重复移出生词本 → 40003。
+- **确定性**：同日抽词种子 = `sha256(user_id:date:book_id[-scope])`，并发同日只收敛到一批（已用 8 并发验证）。
+- **时区**：所有“日”按用户本地日（`X-User-TZ` → ContextVar）；库里时间列是 `timestamp without time zone` 的 UTC，连接池用启动参数 `server_settings={"timezone":"UTC"}` 钉死（D-10）。
+- **进度口径**：`progress = 已学/总词`，≥98% 记 `completed`（D-6）；列表用一条聚合 SQL 批量取，详情单本聚合，避免 N+1。
+- **依赖可缺省**：asyncpg 未装进程仍起（仅 healthz 可用，业务接口明确报错）；train 不可用走 fake/降级；user 不可用回落默认设置（20 词/天）。
+- **测试双轨**：规则/HTTP 用 `tests/fakes.py`（快、确定）；SQL 用真 PG（抓类型、时区、事务、并发错误）。
+
 ## 接口
 以 [docs/02-api-contract.md](../../docs/02-api-contract.md) §4 为准，前缀 `/srs`：
 

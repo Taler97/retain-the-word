@@ -14,6 +14,76 @@ FSRS-6 计算与个性化参数。**全系统只有这里实现 FSRS 公式**，
 - 不做 HTTP 之外的调度、不扫队列
 - 不决定"哪些用户该训练"（那是 model-service P2 的事）
 
+## 目录索引（谁管什么）
+
+| 路径 | 职责 | 备注 |
+|---|---|---|
+| `app/main.py` | API 层 | 路由、请求校验、统一信封；`_grade_of` 把 `again/hard/good/easy` 或 1..4 归一；`_user_id` 接受 `u000007`/`7` |
+| `app/fsrs.py` | **公式内核（纯函数，21 权重）** | `retrievability`、`initial_stability`、`initial_difficulty_raw`、`initial_difficulty`、`next_difficulty`、`next_stability`、`next_interval`、`compute`、`compute_curve`；`Params` / `ComputeResult` / `Interval` / `FSRSInputError` |
+| `app/store.py` | 参数存储抽象 | `ParamStore` 协议、`MemoryParamStore`（默认，进程内）、`DbParamStore`（`svc_train`）；`get_store()` 按 `TRAIN_DATABASE_URL` 选择；`UserParam` 是行记录 |
+| `app/db.py` | 数据库访问 | `init_pool` / `close_pool` / `is_ready` / `fetch_one` / `fetch_all` / `fetch_val` / `execute`，只有 store 用 |
+| `tests/test_fsrs_golden.py` | 黄金数值 25 例 | 逐条对 docs/06 §12 的 S0/D0/R/成功/遗忘/夹取 |
+| `tests/test_api.py` | 接口契约 13 例 | compute/curve/params 生命周期 + 错误信封 |
+| `tests/test_store_db.py` | 真库 3 例 | 读通用参数 / 个性化写读停用 / 非法权重拒绝（无库则 skip） |
+
+## 数据流
+
+```mermaid
+flowchart TB
+    SRS[srs-service<br/>唯一 compute 调用方]
+    FE[前端<br/>四种评分预演]
+    CLI[离线 trainer（P2）]
+    subgraph train-service
+        API[app/main.py<br/>路由·校验·信封]
+        FS[app/fsrs.py<br/>纯函数 21 权重]
+        ST[app/store.py<br/>get_store()]
+    end
+    DB[(PostgreSQL<br/>svc_train)]
+    SRS -->|POST /train/fsrs/compute| API
+    FE -->|POST /train/fsrs/curve| API
+    CLI -->|POST /train/internal/models/import| API
+    API --> ST
+    ST -->|个性化 / 通用参数| DB
+    API --> FS
+    FS -->|S', D', interval, retrievability| API
+```
+
+## 调用链（compute 一次请求）
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant SRS as srs-service
+    participant API as main.compute
+    participant ST as store.get_store()
+    participant FS as fsrs.compute
+    participant DB as svc_train
+
+    SRS->>API: user_id + rating + hint_level + S + D + elapsed_days
+    API->>API: _grade_of(rating) → 1..4；stability 非空必须给 elapsed_days
+    API->>ST: get(user_id)
+    alt 该用户有个性化参数（is_active）
+        ST->>DB: SELECT … FROM user_fsrs_models
+    else 无个性化
+        ST->>DB: SELECT … FROM fsrs_params_universal ORDER BY enabled_at DESC LIMIT 1
+        Note over ST: 库不可用 → 进程内默认权重
+    end
+    ST-->>API: Params(weights, retention, version)
+    API->>FS: compute(stability, difficulty, elapsed_days, grade, params)
+    FS-->>API: ComputeResult(S', D', interval, R)
+    API-->>SRS: code 0 + next_interval_days / new_stability / new_difficulty / retrievability / model_kind / params_version
+```
+
+## 实现策略
+
+- **纯函数内核**（docs/07 §1）：`compute` 不碰 store、不碰 DB，参数显式传入 → 同输入必同输出，黄金用例可逐条复算。
+- **参数来源可插拔**：进程内（默认，重启回默认，够调试/演示）↔ PostgreSQL（`TRAIN_DATABASE_URL`）；对外接口与字段完全不变。
+- **版本语义**：通用参数 `v<version>`（`fsrs_params_universal` 中 `enabled_at` 最新的一条）；个性化 `u<user_id>`（`user_fsrs_models`，`is_active=false` 即停用并回落通用）。
+- **权重护栏**：PUT 必须 21 个权重、全部有限、`|w|≤100`、`0<retention≤1`、`1≤max_interval≤36500`，否则 400；不接受“半有效”的模型。
+- **失败语义**：库连不上不阻断启动；`compute` 回退默认权重并打日志；坏输入（如 grade 越界、缺 elapsed_days）→ 400，绝不静默算。
+- **契约**：字段名与 docs/02 §5 逐字一致；新词首评 `retrievability=null`；`model_kind` 必须是 `universal|personalized`。
+- **权重只在一个地方**：21 个常量在 `fsrs.py` 顶部（FSRS-6 官方默认，docs/06 §9），任何别的文件不得复制粘贴。
+
 ## 接口
 以 [docs/02-api-contract.md](../../docs/02-api-contract.md) §5 为准：
 
